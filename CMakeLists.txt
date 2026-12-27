@@ -76,6 +76,7 @@ set(MEMCAT_CORE_SOURCES
     src/memory.c
     src/platform.c
     src/bench.c
+    src/latency.c
     src/kernels.c
     src/kernels_neon.c
     src/kernels_scalar.c
@@ -136,4 +137,5 @@ if(MEMCAT_BUILD_TESTS AND BUILD_TESTING)
     memcat_add_test(test_kernels tests/test_kernels.c)
     memcat_add_test(test_platform tests/test_platform.c)
     memcat_add_test(test_bench tests/test_bench.c)
+    memcat_add_test(test_latency tests/test_latency.c)
 endif()

@@ -10,9 +10,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MEMCAT_MAX_THREADS 1024u
-#define MEMCAT_MAX_REPEATS 1000000u
-#define MEMCAT_MAX_WARMUP 1000000u
 #define MEMCAT_DEFAULT_WRITE_SEED 0x0123456789ABCDEFULL
 
 typedef struct {
