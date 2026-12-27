@@ -1,5 +1,6 @@
 #include "test_helpers.h"
 
+#include "memcat/platform.h"
 #include "memcat/scale.h"
 
 static void test_scale_run(void)
@@ -157,11 +158,44 @@ static void test_scale_validation(void)
     CHECK(memcat_scale_validate(&bad, err, sizeof(err)) == (MEMCAT_HAVE_ASM != 0));
 }
 
+static void test_scale_warmup_time(void)
+{
+    const unsigned counts[] = { 1, 2 };
+    memcat_scale_config cfg;
+    memcat_scale_config_init(&cfg);
+    cfg.mode = MEMCAT_BENCH_READ;
+    cfg.size_bytes = 64 * 1024;
+    cfg.warmup = 0;
+    cfg.warmup_time_ns = 10ULL * 1000ULL * 1000ULL;
+    cfg.repeats = 1;
+    cfg.kernel = MEMCAT_KERNEL_SCALAR;
+    cfg.thread_counts = counts;
+    cfg.thread_count_count = 2;
+
+    memcat_scale_result res;
+    char err[256] = "";
+    const uint64_t t0 = memcat_now_ns();
+    bool ok = memcat_scale_run(&cfg, &res, err, sizeof(err));
+    const uint64_t t1 = memcat_now_ns();
+    CHECK_MSG(ok, "scale warmup-time run failed: %s", err);
+    if (!ok) {
+        return;
+    }
+    CHECK(t1 - t0 >= cfg.warmup_time_ns);
+    CHECK_U64(res.warmup_time_ns, cfg.warmup_time_ns);
+    for (size_t i = 0; i < 2; i++) {
+        CHECK_U64(res.runs[i].bench.warmup_time_ns, cfg.warmup_time_ns);
+        CHECK_U64(res.runs[i].bench.per_thread[0].gbps.count, 1);
+    }
+    memcat_scale_result_free(&res);
+}
+
 int main(void)
 {
     RUN_TEST(test_scale_run);
     RUN_TEST(test_scale_without_baseline);
     RUN_TEST(test_scale_duration);
     RUN_TEST(test_scale_validation);
+    RUN_TEST(test_scale_warmup_time);
     return TEST_SUMMARY();
 }

@@ -33,6 +33,7 @@ typedef struct {
     int cpu; /* actual CPU when pinned on Linux, -1 otherwise */
     uint64_t bytes_per_sample; /* mean payload bytes per timed sample */
     double elapsed_ms_median;
+    double elapsed_ms_mean;
     double elapsed_ms_min;
     double elapsed_ms_max;
     double elapsed_ms_stddev;
@@ -55,6 +56,8 @@ typedef struct {
     uint64_t alignment;
     unsigned warmup;
     unsigned repeats;
+    uint64_t warmup_time_ns;        /* minimum untimed warm-up wall time per worker */
+    uint64_t min_sample_duration_ns; /* fixed-size: extend each sample to at least this long */
     double duration_seconds;
     uint64_t duration_ns;
     uint64_t write_seed;
@@ -82,6 +85,8 @@ typedef struct {
     unsigned threads;
     unsigned warmup;
     unsigned repeats;
+    uint64_t warmup_time_ns;        /* additional minimum untimed warm-up time */
+    uint64_t min_sample_duration_ns; /* fixed-size: extend each timed sample to at least this */
     double duration_seconds; /* used when run_mode == MEMCAT_RUN_FIXED_DURATION */
     uint64_t alignment;
     memcat_buffer_placement placement;

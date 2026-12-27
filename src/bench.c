@@ -1,15 +1,14 @@
 #include "memcat/feature.h"
 #include "memcat/bench.h"
+#include "memcat/compiler.h"
 #include "memcat/memory.h"
 #include "memcat/platform.h"
+#include "memcat/thread.h"
 #include "memcat/util.h"
 
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
-#include <pthread.h>
-#include <sched.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,10 +16,10 @@
 #define MEMCAT_DURATION_BATCH_BYTES (1024ULL * 1024ULL)
 
 typedef struct {
-    _Alignas(64) atomic_uint ready;
-    _Alignas(64) atomic_uint go;
-    _Alignas(64) atomic_uint done;
-    _Alignas(64) atomic_uint abort;
+    MEMCAT_ALIGNAS(64) memcat_atomic_u32 ready;
+    MEMCAT_ALIGNAS(64) memcat_atomic_u32 go;
+    MEMCAT_ALIGNAS(64) memcat_atomic_u32 done;
+    MEMCAT_ALIGNAS(64) memcat_atomic_u32 abort;
 } start_gate;
 
 typedef struct {
@@ -35,7 +34,7 @@ typedef struct {
     const memcat_bench_config *cfg;
     const memcat_kernel_ops *ops;
     start_gate *gate;
-    pthread_t thread;
+    memcat_thread thread;
     bool thread_started;
     unsigned index;
     unsigned threads;
@@ -47,6 +46,8 @@ typedef struct {
     uint64_t init_seed_b;
     uint64_t write_seed;
     uint64_t warmup_passes;
+    uint64_t warmup_time_ns;
+    uint64_t min_sample_duration_ns;
     uint64_t duration_batch;
     uint64_t duration_ns;
     worker_slot *slots; /* [repeats * threads], each slot on its own cache line */
@@ -55,49 +56,38 @@ typedef struct {
     char err[192];
 } worker_ctx;
 
-static inline void cpu_relax(void)
-{
-#if defined(__aarch64__) || defined(__arm__)
-    __asm__ __volatile__("yield" ::: "memory");
-#elif defined(__x86_64__) || defined(__i386__)
-    __asm__ __volatile__("pause" ::: "memory");
-#else
-    atomic_signal_fence(memory_order_seq_cst);
-#endif
-}
-
 static bool gate_wait_go(start_gate *gate, unsigned epoch)
 {
     unsigned spins = 0;
     for (;;) {
-        if (atomic_load_explicit(&gate->go, memory_order_acquire) == epoch) {
+        if (memcat_atomic_load_acquire(&gate->go) == epoch) {
             return true;
         }
-        if (atomic_load_explicit(&gate->abort, memory_order_acquire) != 0) {
+        if (memcat_atomic_load_acquire(&gate->abort) != 0) {
             return false;
         }
-        cpu_relax();
+        memcat_cpu_relax();
         if (++spins >= 4096) {
             spins = 0;
-            sched_yield();
+            memcat_thread_yield();
         }
     }
 }
 
-static bool main_wait_counter(start_gate *gate, atomic_uint *counter, unsigned target)
+static bool main_wait_counter(start_gate *gate, memcat_atomic_u32 *counter, unsigned target)
 {
     unsigned spins = 0;
     for (;;) {
-        if (atomic_load_explicit(counter, memory_order_acquire) >= target) {
+        if (memcat_atomic_load_acquire(counter) >= target) {
             return true;
         }
-        if (atomic_load_explicit(&gate->abort, memory_order_acquire) != 0) {
+        if (memcat_atomic_load_acquire(&gate->abort) != 0) {
             return false;
         }
-        cpu_relax();
+        memcat_cpu_relax();
         if (++spins >= 2048) {
             spins = 0;
-            sched_yield();
+            memcat_thread_yield();
         }
     }
 }
@@ -133,10 +123,10 @@ static void worker_fail(worker_ctx *w, const char *message)
 {
     snprintf(w->err, sizeof(w->err), "%s", message);
     w->failed = 1;
-    atomic_store_explicit(&w->gate->abort, 1, memory_order_release);
+    memcat_atomic_store_release(&w->gate->abort, 1);
 }
 
-static void *worker_main(void *arg)
+static void worker_main(void *arg)
 {
     worker_ctx *w = (worker_ctx *)arg;
     const memcat_bench_config *cfg = w->cfg;
@@ -144,14 +134,14 @@ static void *worker_main(void *arg)
 
     if (memcat_worker_apply_qos(cfg->qos, err, sizeof(err)) != 0) {
         worker_fail(w, err);
-        return NULL;
+        return;
     }
     if (cfg->affinity_cpu_count > 0) {
         int cpu = cfg->affinity_cpus[w->index % cfg->affinity_cpu_count];
         int actual = -1;
         if (memcat_worker_apply_affinity(cpu, &actual, err, sizeof(err)) != 0) {
             worker_fail(w, err);
-            return NULL;
+            return;
         }
         w->cpu_actual = actual;
     }
@@ -164,27 +154,41 @@ static void *worker_main(void *arg)
     if (w->init_b) {
         memcat_init_buffer(w->buf_b, (size_t)cfg->size_bytes, w->init_seed_b);
     }
-    if (atomic_load_explicit(&w->gate->abort, memory_order_acquire) != 0) {
-        return NULL;
+    if (memcat_atomic_load_acquire(&w->gate->abort) != 0) {
+        return;
     }
 
     uint64_t sink = 0;
+    const uint64_t warm_start = w->warmup_time_ns > 0 ? memcat_now_ns() : 0;
     if (w->warmup_passes > 0) {
         uint64_t remaining = w->warmup_passes;
         while (remaining > 0) {
             uint64_t chunk = remaining > 64 ? 64 : remaining;
             execute_passes(cfg, w->ops, w->buf_a, w->buf_b, chunk, w->write_seed, &sink);
             remaining -= chunk;
-            if (atomic_load_explicit(&w->gate->abort, memory_order_acquire) != 0) {
-                return NULL;
+            if (memcat_atomic_load_acquire(&w->gate->abort) != 0) {
+                return;
+            }
+        }
+    }
+    if (w->warmup_time_ns > 0) {
+        for (;;) {
+            const uint64_t now = memcat_now_ns();
+            if (now >= warm_start && now - warm_start >= w->warmup_time_ns) {
+                break;
+            }
+            execute_passes(cfg, w->ops, w->buf_a, w->buf_b, w->duration_batch, w->write_seed,
+                           &sink);
+            if (memcat_atomic_load_acquire(&w->gate->abort) != 0) {
+                return;
             }
         }
     }
 
     for (unsigned s = 0; s < cfg->repeats; s++) {
-        atomic_fetch_add_explicit(&w->gate->ready, 1, memory_order_release);
+        memcat_atomic_fetch_add_release(&w->gate->ready, 1);
         if (!gate_wait_go(w->gate, s + 1)) {
-            return NULL;
+            return;
         }
 
         const uint64_t t0 = memcat_now_ns();
@@ -196,6 +200,15 @@ static void *worker_main(void *arg)
                            w->write_seed, &sink);
             bytes = cfg->inner_iterations * cfg->size_bytes;
             t1 = memcat_now_ns();
+            if (w->min_sample_duration_ns > 0) {
+                const uint64_t deadline = t0 + w->min_sample_duration_ns;
+                while (t1 < deadline) {
+                    const uint64_t batch = w->duration_batch;
+                    execute_passes(cfg, w->ops, w->buf_a, w->buf_b, batch, w->write_seed, &sink);
+                    bytes += batch * cfg->size_bytes;
+                    t1 = memcat_now_ns();
+                }
+            }
         } else {
             const uint64_t deadline = t0 + w->duration_ns;
             for (;;) {
@@ -215,9 +228,8 @@ static void *worker_main(void *arg)
         slot->end_ns = t1;
         slot->bytes = bytes;
         slot->sink = sink;
-        atomic_fetch_add_explicit(&w->gate->done, 1, memory_order_release);
+        memcat_atomic_fetch_add_release(&w->gate->done, 1);
     }
-    return NULL;
 }
 
 static bool mul_u64_checked(uint64_t a, uint64_t b, uint64_t *out)
@@ -248,6 +260,8 @@ void memcat_bench_config_init(memcat_bench_config *cfg)
     cfg->threads = 1;
     cfg->warmup = 1;
     cfg->repeats = 1;
+    cfg->warmup_time_ns = 0;
+    cfg->min_sample_duration_ns = 0;
     cfg->duration_seconds = 1.0;
     cfg->alignment = 64;
     cfg->placement = MEMCAT_BUFFERS_SEPARATE;
@@ -319,6 +333,14 @@ bool memcat_bench_validate(const memcat_bench_config *cfg, char *err, size_t err
     }
     if (cfg->inner_iterations < 1) {
         memcat_set_error(err, errlen, "inner iterations must be at least 1");
+        return false;
+    }
+    if (cfg->warmup_time_ns > 86400ULL * MEMCAT_NS_PER_SECOND) {
+        memcat_set_error(err, errlen, "warm-up time exceeds 86400 seconds");
+        return false;
+    }
+    if (cfg->min_sample_duration_ns > 86400ULL * MEMCAT_NS_PER_SECOND) {
+        memcat_set_error(err, errlen, "minimum sample duration exceeds 86400 seconds");
         return false;
     }
 
@@ -453,6 +475,9 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
     result->alignment = cfg->alignment;
     result->warmup = cfg->warmup;
     result->repeats = repeats;
+    result->warmup_time_ns = cfg->warmup_time_ns;
+    result->min_sample_duration_ns =
+        cfg->run_mode == MEMCAT_RUN_FIXED_SIZE ? cfg->min_sample_duration_ns : 0;
     result->duration_seconds = cfg->duration_seconds;
     result->write_seed = cfg->write_seed;
     result->qos = cfg->qos;
@@ -524,9 +549,9 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
         int rc = memcat_aligned_alloc(alignment, size, (void **)&shared_src);
         if (rc != 0) {
             memcat_set_error(err, errlen,
-                             "failed to allocate shared %zu-byte buffer: %s (total requested "
+                             "failed to allocate shared %llu-byte buffer: %s (total requested "
                              "%llu bytes). Try a smaller --size or fewer --threads.",
-                             size, strerror(rc),
+                             (unsigned long long)size, strerror(rc),
                              (unsigned long long)result->allocated_bytes_total);
             goto fail_early;
         }
@@ -539,10 +564,10 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
                 rc = memcat_aligned_alloc(alignment, size, (void **)&buf_b[i]);
                 if (rc != 0) {
                     memcat_set_error(err, errlen,
-                                     "failed to allocate %zu-byte destination buffer for worker "
+                                     "failed to allocate %llu-byte destination buffer for worker "
                                      "%u: %s (total requested %llu bytes). Try a smaller --size "
                                      "or fewer --threads.",
-                                     size, i, strerror(rc),
+                                     (unsigned long long)size, i, strerror(rc),
                                      (unsigned long long)result->allocated_bytes_total);
                     goto fail_early;
                 }
@@ -553,10 +578,10 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
             int rc = memcat_aligned_alloc(alignment, size, (void **)&buf_a[i]);
             if (rc != 0) {
                 memcat_set_error(err, errlen,
-                                 "failed to allocate %zu-byte buffer for worker %u: %s (total "
+                                 "failed to allocate %llu-byte buffer for worker %u: %s (total "
                                  "requested %llu bytes). Try a smaller --size, fewer --threads, "
                                  "or --shared-buffer for read/copy.",
-                                 size, i, strerror(rc),
+                                 (unsigned long long)size, i, strerror(rc),
                                  (unsigned long long)result->allocated_bytes_total);
                 goto fail_early;
             }
@@ -564,10 +589,10 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
                 rc = memcat_aligned_alloc(alignment, size, (void **)&buf_b[i]);
                 if (rc != 0) {
                     memcat_set_error(err, errlen,
-                                     "failed to allocate %zu-byte destination buffer for worker "
+                                     "failed to allocate %llu-byte destination buffer for worker "
                                      "%u: %s (total requested %llu bytes). Try a smaller --size, "
                                      "fewer --threads, or --shared-buffer.",
-                                     size, i, strerror(rc),
+                                     (unsigned long long)size, i, strerror(rc),
                                      (unsigned long long)result->allocated_bytes_total);
                     goto fail_early;
                 }
@@ -575,20 +600,17 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
         }
     }
 
-    atomic_init(&gate.ready, 0);
-    atomic_init(&gate.go, 0);
-    atomic_init(&gate.done, 0);
-    atomic_init(&gate.abort, 0);
+    memcat_atomic_init(&gate.ready, 0);
+    memcat_atomic_init(&gate.go, 0);
+    memcat_atomic_init(&gate.done, 0);
+    memcat_atomic_init(&gate.abort, 0);
 
-    uint64_t duration_batch = 1;
-    if (cfg->run_mode == MEMCAT_RUN_FIXED_DURATION) {
-        duration_batch = (MEMCAT_DURATION_BATCH_BYTES + cfg->size_bytes - 1) / cfg->size_bytes;
-        if (duration_batch == 0) {
-            duration_batch = 1;
-        }
-        if (duration_batch > 65536) {
-            duration_batch = 65536;
-        }
+    uint64_t duration_batch = (MEMCAT_DURATION_BATCH_BYTES + cfg->size_bytes - 1) / cfg->size_bytes;
+    if (duration_batch == 0) {
+        duration_batch = 1;
+    }
+    if (duration_batch > 65536) {
+        duration_batch = 65536;
     }
 
     for (unsigned i = 0; i < nthreads; i++) {
@@ -610,19 +632,21 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
                                ? (uint64_t)cfg->warmup * cfg->inner_iterations
                                : (uint64_t)cfg->warmup;
         w->duration_batch = duration_batch;
+        w->warmup_time_ns = cfg->warmup_time_ns;
+        w->min_sample_duration_ns = result->min_sample_duration_ns;
         w->duration_ns = result->duration_ns;
         w->slots = slots;
         w->cpu_actual = -1;
     }
 
     for (unsigned i = 0; i < nthreads; i++) {
-        int rc = pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]);
-        if (rc != 0) {
-            memcat_set_error(err, errlen, "pthread_create for worker %u failed: %s", i,
-                             strerror(rc));
-            atomic_store_explicit(&gate.abort, 1, memory_order_release);
+        char thread_err[192] = "";
+        if (!memcat_thread_create(&workers[i].thread, worker_main, &workers[i], thread_err,
+                                  sizeof(thread_err))) {
+            memcat_set_error(err, errlen, "worker %u: %s", i, thread_err);
+            memcat_atomic_store_release(&gate.abort, 1);
             for (unsigned j = 0; j < threads_started; j++) {
-                pthread_join(workers[j].thread, NULL);
+                memcat_thread_join(&workers[j].thread);
             }
             threads_started = 0;
             goto fail_early;
@@ -637,19 +661,19 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
             aborted = true;
             break;
         }
-        atomic_store_explicit(&gate.ready, 0, memory_order_relaxed);
-        atomic_store_explicit(&gate.go, s + 1, memory_order_release);
+        memcat_atomic_store_relaxed(&gate.ready, 0);
+        memcat_atomic_store_release(&gate.go, s + 1);
         if (!main_wait_counter(&gate, &gate.done, nthreads)) {
             aborted = true;
             break;
         }
-        atomic_store_explicit(&gate.done, 0, memory_order_relaxed);
+        memcat_atomic_store_relaxed(&gate.done, 0);
     }
 
     if (aborted) {
-        atomic_store_explicit(&gate.abort, 1, memory_order_release);
+        memcat_atomic_store_release(&gate.abort, 1);
         for (unsigned j = 0; j < threads_started; j++) {
-            pthread_join(workers[j].thread, NULL);
+            memcat_thread_join(&workers[j].thread);
         }
         threads_started = 0;
         bool reported = false;
@@ -666,7 +690,7 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
     }
 
     for (unsigned j = 0; j < threads_started; j++) {
-        pthread_join(workers[j].thread, NULL);
+        memcat_thread_join(&workers[j].thread);
     }
     threads_started = 0;
     for (unsigned i = 0; i < nthreads; i++) {
@@ -738,6 +762,7 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
         }
         memcat_stats elapsed = memcat_stats_compute(metric, repeats);
         tr->elapsed_ms_median = elapsed.median;
+        tr->elapsed_ms_mean = elapsed.mean;
         tr->elapsed_ms_min = elapsed.min;
         tr->elapsed_ms_max = elapsed.max;
         tr->elapsed_ms_stddev = elapsed.stddev;
@@ -753,40 +778,40 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
     free(metric);
     free(workers);
     if (shared) {
-        free(shared_src);
+        memcat_aligned_free(shared_src);
     } else {
         for (unsigned i = 0; i < nthreads; i++) {
-            free(buf_a[i]);
+            memcat_aligned_free(buf_a[i]);
         }
     }
     if (is_copy) {
         for (unsigned i = 0; i < nthreads; i++) {
-            free(buf_b[i]);
+            memcat_aligned_free(buf_b[i]);
         }
     }
     free(buf_a);
     free(buf_b);
-    free(slots);
+    memcat_aligned_free(slots);
     return true;
 
 fail_early:
     free(metric);
     free(workers);
     if (shared) {
-        free(shared_src);
+        memcat_aligned_free(shared_src);
     } else {
         for (unsigned i = 0; i < nthreads; i++) {
-            free(buf_a[i]);
+            memcat_aligned_free(buf_a[i]);
         }
     }
     if (is_copy) {
         for (unsigned i = 0; i < nthreads; i++) {
-            free(buf_b[i]);
+            memcat_aligned_free(buf_b[i]);
         }
     }
     free(buf_a);
     free(buf_b);
-    free(slots);
+    memcat_aligned_free(slots);
     memcat_bench_result_free(result);
     return false;
 }

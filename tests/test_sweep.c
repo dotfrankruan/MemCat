@@ -309,6 +309,82 @@ static void test_sweep_validation(void)
     CHECK(!memcat_sweep_validate(&bad, err, sizeof(err)));
 }
 
+static void test_sampling_controls(void)
+{
+    memcat_sweep_config cfg;
+    memcat_sweep_config_init(&cfg);
+    CHECK_U64(cfg.min_sample_bytes, MEMCAT_SWEEP_MIN_SAMPLE_BYTES);
+    CHECK_U64(cfg.min_sample_accesses, MEMCAT_SWEEP_MIN_SAMPLE_ACCESSES);
+    CHECK_U64(cfg.warmup_time_ns, 50ULL * 1000ULL * 1000ULL);
+    CHECK_U64(cfg.min_sample_duration_ns, 500ULL * 1000ULL);
+
+    cfg.metric = MEMCAT_SWEEP_BANDWIDTH;
+    cfg.bench_mode = MEMCAT_BENCH_READ;
+    cfg.min_size = 64 * 1024;
+    cfg.max_size = 64 * 1024;
+    cfg.factor = 2.0;
+    cfg.threads = 1;
+    cfg.warmup = 0;
+    cfg.repeats = 1;
+    cfg.kernel = MEMCAT_KERNEL_SCALAR;
+    cfg.warmup_time_ns = 0;
+    cfg.min_sample_duration_ns = 0;
+    cfg.min_sample_bytes = 128 * 1024;
+    cfg.min_sample_accesses = 0;
+
+    memcat_sweep_result res;
+    char err[256] = "";
+    bool ok = memcat_sweep_run(&cfg, NULL, &res, err, sizeof(err));
+    CHECK_MSG(ok, "custom bandwidth sweep failed: %s", err);
+    if (ok) {
+        CHECK_U64(res.point_count, 1);
+        CHECK_U64(res.points[0].inner_iterations, 2);
+        CHECK_U64(res.min_sample_bytes, 128 * 1024);
+        CHECK_U64(res.min_sample_duration_ns, 0);
+        CHECK_U64(res.warmup_time_ns, 0);
+        memcat_sweep_result_free(&res);
+    }
+
+    cfg.min_sample_bytes = 0;
+    ok = memcat_sweep_run(&cfg, NULL, &res, err, sizeof(err));
+    CHECK_MSG(ok, "zero min-sample-bytes sweep failed: %s", err);
+    if (ok) {
+        CHECK_U64(res.points[0].inner_iterations, 1);
+        memcat_sweep_result_free(&res);
+    }
+
+    /* Latency sweep: configurable minimum accesses per sample. */
+    memcat_sweep_config lcfg;
+    memcat_sweep_config_init(&lcfg);
+    lcfg.metric = MEMCAT_SWEEP_LATENCY;
+    lcfg.min_size = 4 * 1024;
+    lcfg.max_size = 4 * 1024;
+    lcfg.factor = 2.0;
+    lcfg.threads = 1;
+    lcfg.warmup = 0;
+    lcfg.repeats = 1;
+    lcfg.stride_bytes = 64;
+    lcfg.passes = 1;
+    lcfg.warmup_time_ns = 0;
+    lcfg.min_sample_duration_ns = 0;
+    lcfg.min_sample_accesses = 10000;
+    ok = memcat_sweep_run(&lcfg, NULL, &res, err, sizeof(err));
+    CHECK_MSG(ok, "custom latency sweep failed: %s", err);
+    if (ok) {
+        /* nodes = 4096/64 = 64; ceil(10000/64) = 157 passes */
+        CHECK_U64(res.points[0].inner_iterations, 157);
+        CHECK_U64(res.min_sample_accesses, 10000);
+        memcat_sweep_result_free(&res);
+    }
+
+    /* Invalid sampling limits are rejected. */
+    lcfg.min_sample_duration_ns = 3601ULL * MEMCAT_NS_PER_SECOND;
+    CHECK(!memcat_sweep_validate(&lcfg, err, sizeof(err)));
+    lcfg.min_sample_duration_ns = 0;
+    lcfg.min_sample_bytes = 1ULL << 41;
+    CHECK(!memcat_sweep_validate(&lcfg, err, sizeof(err)));
+}
+
 int main(void)
 {
     RUN_TEST(test_build_sizes);
@@ -316,5 +392,6 @@ int main(void)
     RUN_TEST(test_bandwidth_sweep_run);
     RUN_TEST(test_latency_sweep_run);
     RUN_TEST(test_sweep_validation);
+    RUN_TEST(test_sampling_controls);
     return TEST_SUMMARY();
 }

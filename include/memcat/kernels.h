@@ -2,7 +2,9 @@
 #define MEMCAT_KERNELS_H
 
 #include "memcat/feature.h"
+#include "memcat/compiler.h"
 #include "memcat/memcat.h"
+#include "memcat/version.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -17,9 +19,9 @@
  * read(buf, size):
  *     Reads every byte in [buf, buf + size) exactly once.  Returns a sink
  *     value derived from all loaded data so the loads cannot be eliminated.
- *     All backends return the same sink: the XOR of every full little-endian
- *     64-bit word, followed by the XOR of the remaining 0..7 bytes.  The
- *     sink value is not part of the benchmark metric.
+ *     Every backend returns the same sink: the XOR of every full little-endian
+ *     64-bit word, followed by the XOR of the remaining 0..7 bytes.  The sink
+ *     value is not part of the benchmark metric.
  *
  * write(buf, size, seed):
  *     Fills [buf, buf + size) with a repeating 16-byte block consisting of the
@@ -27,38 +29,64 @@
  *     `~seed`.  A non-trivial runtime pattern is used on purpose: it cannot be
  *     strength-reduced into memset()/bzero()/DC ZVA by the compiler.
  *
- * copy(dst, size):
+ * copy(dst, src, size):
  *     Copies size bytes from src to dst.  Regions must not overlap.
  *
- * read/write/copy are implemented in three independent backends:
- *   - neon:   C17 with ARM NEON intrinsics (128-bit vectors, unrolled)
- *   - scalar: C17 scalar baseline compiled with auto-vectorization disabled
- *   - asm:    hand-written AArch64 NEON assembly (only when built with
- *             -DMEMCAT_ENABLE_ASM=ON)
+ * Backend implementations live in separate translation units compiled with
+ * per-file ISA flags (never global -march/-mavx flags):
+ *   scalar           portable C17 64-bit baseline
+ *   neon / asm       AArch64 NEON intrinsics and optional hand-written asm
+ *   sve / sve2       AArch64 SVE and SVE2 (runtime vector length)
+ *   sse2/avx2/avx512 x86-64 SSE2, AVX2 and AVX-512F
+ *   rvv              RISC-V Vector 1.0 (runtime vector length)
+ *   vsx              POWER VSX (ppc64le)
  */
 typedef uint64_t (*memcat_read_fn)(const void *buf, size_t size);
 typedef uint64_t (*memcat_write_fn)(void *buf, size_t size, uint64_t seed);
 typedef uint64_t (*memcat_copy_fn)(void *dst, const void *src, size_t size);
 
 typedef struct {
-    const char *name;        /* "neon", "scalar" or "asm" */
+    const char *name;        /* canonical backend name, e.g. "neon" */
     const char *description; /* short description for reports */
     memcat_read_fn read;
     memcat_write_fn write;
     memcat_copy_fn copy;
 } memcat_kernel_ops;
 
-/* True if the backend is compiled into this binary and usable on this CPU. */
+/* Per-backend compile-time and runtime availability information. */
+typedef struct {
+    memcat_kernel_t id;
+    const char *name;
+    const char *arch;  /* "aarch64", "x86_64", "riscv64", "ppc64le", "portable" */
+    const char *isa;   /* instruction-set label, e.g. "NEON", "AVX2" */
+    const char *description;
+    bool compiled;         /* backend object compiled into this binary */
+    bool runtime_supported; /* CPU and OS support confirmed at runtime */
+    bool available;        /* compiled && runtime_supported */
+    uint64_t vector_length_bytes; /* SVE/RVV runtime vector length when known */
+    char reason[256];      /* empty when available, otherwise why not */
+} memcat_kernel_status;
+
+/* Number of selectable non-auto backends, in a stable reporting order. */
+size_t memcat_kernel_status_count(void);
+void memcat_kernel_status_get(size_t index, memcat_kernel_status *out);
+
+/* True if the backend (or AUTO) can be selected successfully on this build/machine. */
 bool memcat_kernel_is_available(memcat_kernel_t kernel);
 
 /*
- * Resolve AUTO (NEON when available, otherwise scalar) or validate an explicit
- * backend request.  On failure returns false and fills err.
+ * Resolve AUTO (architecture default policy, never assuming the widest ISA is
+ * fastest) or validate an explicit backend request.  On failure returns false
+ * and fills err with a helpful explanation (not compiled, wrong architecture,
+ * or unsupported by this CPU/OS).
  */
-bool memcat_kernels_select(memcat_kernel_t requested, memcat_kernel_ops *out,
-                           char *err, size_t errlen);
+bool memcat_kernels_select(memcat_kernel_t requested, memcat_kernel_ops *out, char *err,
+                           size_t errlen);
 
-/* Raw backend entry points (used by tests and the dispatcher). */
+/* Name of the backend AUTO would pick on this build and machine. */
+const char *memcat_kernel_default_name(void);
+
+/* Raw backend entry points. */
 uint64_t memcat_read_scalar(const void *buf, size_t size);
 uint64_t memcat_write_scalar(void *buf, size_t size, uint64_t seed);
 uint64_t memcat_copy_scalar(void *dst, const void *src, size_t size);
@@ -75,10 +103,59 @@ uint64_t memcat_write_asm(void *buf, size_t size, uint64_t seed);
 uint64_t memcat_copy_asm(void *dst, const void *src, size_t size);
 #endif
 
+#if MEMCAT_HAVE_SVE
+uint64_t memcat_read_sve(const void *buf, size_t size);
+uint64_t memcat_write_sve(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_sve(void *dst, const void *src, size_t size);
+size_t memcat_sve_vlen_bytes(void);
+#endif
+
+#if MEMCAT_HAVE_SVE2
+uint64_t memcat_read_sve2(const void *buf, size_t size);
+uint64_t memcat_write_sve2(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_sve2(void *dst, const void *src, size_t size);
+size_t memcat_sve2_vlen_bytes(void);
+#endif
+
+#if MEMCAT_HAVE_SSE2
+uint64_t memcat_read_sse2(const void *buf, size_t size);
+uint64_t memcat_write_sse2(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_sse2(void *dst, const void *src, size_t size);
+#endif
+
+#if MEMCAT_HAVE_AVX2
+uint64_t memcat_read_avx2(const void *buf, size_t size);
+uint64_t memcat_write_avx2(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_avx2(void *dst, const void *src, size_t size);
+#endif
+
+#if MEMCAT_HAVE_AVX512
+uint64_t memcat_read_avx512(const void *buf, size_t size);
+uint64_t memcat_write_avx512(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_avx512(void *dst, const void *src, size_t size);
+#endif
+
+#if MEMCAT_HAVE_RVV
+uint64_t memcat_read_rvv(const void *buf, size_t size);
+uint64_t memcat_write_rvv(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_rvv(void *dst, const void *src, size_t size);
+size_t memcat_rvv_vlen_bytes(void);
+#endif
+
+#if MEMCAT_HAVE_VSX
+uint64_t memcat_read_vsx(const void *buf, size_t size);
+uint64_t memcat_write_vsx(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_vsx(void *dst, const void *src, size_t size);
+#endif
+
 /* Compiler barrier that keeps memory side effects without touching hot loops. */
 static inline void memcat_keep(const void *ptr, size_t size)
 {
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(_MSC_VER) && !defined(__clang__)
+    (void)ptr;
+    (void)size;
+    _ReadWriteBarrier();
+#elif defined(__GNUC__) || defined(__clang__)
     __asm__ __volatile__("" : : "r"(ptr), "r"(size) : "memory");
 #else
     (void)ptr;

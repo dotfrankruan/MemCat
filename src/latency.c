@@ -2,6 +2,7 @@
 #include "memcat/latency.h"
 #include "memcat/memory.h"
 #include "memcat/platform.h"
+#include "memcat/thread.h"
 #include "memcat/util.h"
 
 #include <inttypes.h>
@@ -32,8 +33,8 @@ bool memcat_latency_build_chain(void *buffer, size_t buffer_bytes, uint64_t size
 {
     if (stride_bytes < sizeof(uintptr_t)) {
         memcat_set_error(err, errlen,
-                         "node stride must be at least %zu bytes (got %" PRIu64 ")",
-                         sizeof(uintptr_t), stride_bytes);
+                         "node stride must be at least %llu bytes (got %" PRIu64 ")",
+                         (unsigned long long)sizeof(uintptr_t), stride_bytes);
         return false;
     }
     if (size_bytes < stride_bytes) {
@@ -158,6 +159,11 @@ void memcat_latency_config_init(memcat_latency_config *cfg)
     cfg->repeats = 1;
     cfg->run_mode = MEMCAT_RUN_FIXED_SIZE;
     cfg->duration_seconds = 1.0;
+    cfg->warmup_time_ns = 0;
+    cfg->min_sample_duration_ns = 0;
+    cfg->qos = MEMCAT_QOS_DEFAULT;
+    cfg->affinity_cpus = NULL;
+    cfg->affinity_cpu_count = 0;
 }
 
 static bool latency_mul_checked(uint64_t a, uint64_t b, uint64_t *out)
@@ -176,8 +182,8 @@ bool memcat_latency_validate(const memcat_latency_config *cfg, char *err, size_t
         return false;
     }
     if (cfg->stride_bytes < sizeof(uintptr_t)) {
-        memcat_set_error(err, errlen, "node stride must be at least %zu bytes (got %" PRIu64 ")",
-                         sizeof(uintptr_t), cfg->stride_bytes);
+        memcat_set_error(err, errlen, "node stride must be at least %llu bytes (got %" PRIu64 ")",
+                         (unsigned long long)sizeof(uintptr_t), cfg->stride_bytes);
         return false;
     }
     if (cfg->size_bytes < cfg->stride_bytes) {
@@ -204,6 +210,14 @@ bool memcat_latency_validate(const memcat_latency_config *cfg, char *err, size_t
     if (cfg->warmup > MEMCAT_MAX_WARMUP) {
         memcat_set_error(err, errlen, "warmup %u exceeds the supported maximum %u", cfg->warmup,
                          MEMCAT_MAX_WARMUP);
+        return false;
+    }
+    if (cfg->warmup_time_ns > 86400ULL * MEMCAT_NS_PER_SECOND) {
+        memcat_set_error(err, errlen, "warm-up time exceeds 86400 seconds");
+        return false;
+    }
+    if (cfg->min_sample_duration_ns > 86400ULL * MEMCAT_NS_PER_SECOND) {
+        memcat_set_error(err, errlen, "minimum sample duration exceeds 86400 seconds");
         return false;
     }
     const uint64_t nodes = cfg->size_bytes / cfg->stride_bytes;
@@ -238,6 +252,31 @@ bool memcat_latency_validate(const memcat_latency_config *cfg, char *err, size_t
             return false;
         }
     }
+    if (cfg->qos != MEMCAT_QOS_DEFAULT && !memcat_platform_supports_qos()) {
+        memcat_set_error(err, errlen,
+                         "QoS class '%s' is only supported on macOS (use --qos default)",
+                         memcat_qos_name(cfg->qos));
+        return false;
+    }
+    if (cfg->affinity_cpu_count > 0) {
+        if (cfg->affinity_cpus == NULL) {
+            memcat_set_error(err, errlen, "CPU affinity list is missing");
+            return false;
+        }
+        if (!memcat_platform_supports_affinity()) {
+            memcat_set_error(err, errlen,
+                             "strict CPU affinity is not supported on this platform (macOS "
+                             "exposes no CPU pinning API; use --qos instead)");
+            return false;
+        }
+        for (size_t i = 0; i < cfg->affinity_cpu_count; i++) {
+            if (cfg->affinity_cpus[i] < 0) {
+                memcat_set_error(err, errlen, "invalid CPU id %d in affinity list",
+                                 cfg->affinity_cpus[i]);
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -247,7 +286,97 @@ void memcat_latency_result_free(memcat_latency_result *result)
         return;
     }
     free(result->samples);
+    free(result->affinity_cpus);
     memset(result, 0, sizeof(*result));
+}
+
+typedef struct {
+    const memcat_latency_config *cfg;
+    memcat_latency_result *result;
+    uint64_t nodes;
+    uint64_t start;
+    uint64_t batch_accesses;
+    int failed;
+    char err[192];
+} latency_worker_ctx;
+
+static void latency_worker(void *arg)
+{
+    latency_worker_ctx *w = (latency_worker_ctx *)arg;
+    const memcat_latency_config *cfg = w->cfg;
+    memcat_latency_result *result = w->result;
+    char err[192] = "";
+
+    if (memcat_worker_apply_qos(cfg->qos, err, sizeof(err)) != 0) {
+        snprintf(w->err, sizeof(w->err), "%s", err);
+        w->failed = 1;
+        return;
+    }
+    if (cfg->affinity_cpu_count > 0) {
+        int cpu = cfg->affinity_cpus[0];
+        int actual = -1;
+        if (memcat_worker_apply_affinity(cpu, &actual, err, sizeof(err)) != 0) {
+            snprintf(w->err, sizeof(w->err), "%s", err);
+            w->failed = 1;
+            return;
+        }
+        result->cpu_actual = actual;
+    }
+
+    const uint64_t nodes = w->nodes;
+    uint64_t sink = 0;
+    const uint64_t warm_start = result->warmup_time_ns > 0 ? memcat_now_ns() : 0;
+    if (result->warmup_passes > 0) {
+        sink ^= memcat_latency_chase(w->start, result->warmup_passes * nodes);
+    }
+    if (result->warmup_time_ns > 0) {
+        const uint64_t batch = w->batch_accesses;
+        for (;;) {
+            uint64_t now = memcat_now_ns();
+            if (now >= warm_start && now - warm_start >= result->warmup_time_ns) {
+                break;
+            }
+            sink ^= memcat_latency_chase(w->start, batch);
+            result->warmup_passes += batch / nodes;
+        }
+    }
+
+    for (unsigned s = 0; s < cfg->repeats; s++) {
+        const uint64_t t0 = memcat_now_ns();
+        uint64_t t1 = 0;
+        uint64_t accesses = 0;
+        if (cfg->run_mode == MEMCAT_RUN_FIXED_SIZE) {
+            accesses = result->accesses_per_sample;
+            sink ^= memcat_latency_chase(w->start, accesses);
+            t1 = memcat_now_ns();
+            if (result->min_sample_duration_ns > 0) {
+                const uint64_t deadline = t0 + result->min_sample_duration_ns;
+                const uint64_t batch = w->batch_accesses;
+                while (t1 < deadline) {
+                    sink ^= memcat_latency_chase(w->start, batch);
+                    accesses += batch;
+                    t1 = memcat_now_ns();
+                }
+            }
+        } else {
+            const uint64_t deadline = t0 + result->duration_ns;
+            const uint64_t batch = w->batch_accesses;
+            for (;;) {
+                sink ^= memcat_latency_chase(w->start, batch);
+                accesses += batch;
+                uint64_t now = memcat_now_ns();
+                if (now >= deadline) {
+                    t1 = now;
+                    break;
+                }
+            }
+        }
+        const uint64_t elapsed = t1 > t0 ? t1 - t0 : 1;
+        result->samples[s].elapsed_ns = elapsed;
+        result->samples[s].accesses = accesses;
+        result->samples[s].latency_ns = (double)elapsed / (double)accesses;
+    }
+    result->checksum = sink ^ memcat_latency_chase(w->start, 1);
 }
 
 bool memcat_latency_run(const memcat_latency_config *cfg, memcat_latency_result *result,
@@ -269,14 +398,33 @@ bool memcat_latency_run(const memcat_latency_config *cfg, memcat_latency_result 
     result->passes = cfg->passes;
     result->warmup = cfg->warmup;
     result->repeats = cfg->repeats;
+    result->warmup_time_ns = cfg->warmup_time_ns;
+    result->min_sample_duration_ns =
+        cfg->run_mode == MEMCAT_RUN_FIXED_SIZE ? cfg->min_sample_duration_ns : 0;
     result->duration_seconds = cfg->duration_seconds;
+    result->qos = cfg->qos;
+    result->qos_applied = cfg->qos != MEMCAT_QOS_DEFAULT && memcat_platform_supports_qos();
+    result->affinity_requested = cfg->affinity_cpu_count > 0;
+    result->affinity_applied = result->affinity_requested && memcat_platform_supports_affinity();
+    result->affinity_cpu_count = cfg->affinity_cpu_count;
+    result->cpu_actual = -1;
+    if (cfg->affinity_cpu_count > 0) {
+        result->affinity_cpus = (int *)malloc(cfg->affinity_cpu_count * sizeof(int));
+        if (result->affinity_cpus == NULL) {
+            memcat_set_error(err, errlen, "out of memory while copying the CPU affinity list");
+            memcat_latency_result_free(result);
+            return false;
+        }
+        memcpy(result->affinity_cpus, cfg->affinity_cpus, cfg->affinity_cpu_count * sizeof(int));
+    }
     if (cfg->run_mode == MEMCAT_RUN_FIXED_SIZE) {
         result->warmup_passes = (uint64_t)cfg->warmup * cfg->passes;
         result->accesses_per_sample = cfg->passes * nodes;
     } else {
         result->warmup_passes = cfg->warmup;
         result->accesses_per_sample = 0;
-        result->duration_ns = (uint64_t)(cfg->duration_seconds * (double)MEMCAT_NS_PER_SECOND + 0.5);
+        result->duration_ns =
+            (uint64_t)(cfg->duration_seconds * (double)MEMCAT_NS_PER_SECOND + 0.5);
         if (result->duration_ns == 0) {
             result->duration_ns = 1;
         }
@@ -288,6 +436,7 @@ bool memcat_latency_run(const memcat_latency_config *cfg, memcat_latency_result 
         memcat_set_error(err, errlen,
                          "failed to allocate %" PRIu64 "-byte pointer-chase buffer: %s",
                          effective, strerror(rc));
+        memcat_latency_result_free(result);
         return false;
     }
     uint64_t actual_nodes = 0;
@@ -295,61 +444,54 @@ bool memcat_latency_run(const memcat_latency_config *cfg, memcat_latency_result 
     if (!memcat_latency_build_chain(buffer, (size_t)effective, cfg->size_bytes,
                                     cfg->stride_bytes, cfg->seed, &actual_nodes, &start, err,
                                     errlen)) {
-        free(buffer);
+        memcat_aligned_free(buffer);
+        memcat_latency_result_free(result);
         return false;
     }
 
     result->samples = (memcat_latency_sample *)calloc(cfg->repeats, sizeof(memcat_latency_sample));
     if (result->samples == NULL) {
         memcat_set_error(err, errlen, "out of memory while preparing latency samples");
-        free(buffer);
+        memcat_aligned_free(buffer);
+        memcat_latency_result_free(result);
         return false;
     }
 
-    uint64_t sink = 0;
-    if (result->warmup_passes > 0) {
-        sink ^= memcat_latency_chase(start, result->warmup_passes * actual_nodes);
+    uint64_t batch_passes = MEMCAT_LATENCY_BATCH_ACCESSES / actual_nodes;
+    if (batch_passes == 0) {
+        batch_passes = 1;
+    }
+    if (batch_passes > 65536) {
+        batch_passes = 65536;
     }
 
-    for (unsigned s = 0; s < cfg->repeats; s++) {
-        uint64_t t0 = memcat_now_ns();
-        uint64_t t1 = 0;
-        uint64_t accesses = 0;
-        if (cfg->run_mode == MEMCAT_RUN_FIXED_SIZE) {
-            accesses = result->accesses_per_sample;
-            sink ^= memcat_latency_chase(start, accesses);
-            t1 = memcat_now_ns();
-        } else {
-            const uint64_t deadline = t0 + result->duration_ns;
-            uint64_t batch_passes = MEMCAT_LATENCY_BATCH_ACCESSES / actual_nodes;
-            if (batch_passes == 0) {
-                batch_passes = 1;
-            }
-            if (batch_passes > 65536) {
-                batch_passes = 65536;
-            }
-            for (;;) {
-                uint64_t count = batch_passes * actual_nodes;
-                sink ^= memcat_latency_chase(start, count);
-                accesses += count;
-                uint64_t now = memcat_now_ns();
-                if (now >= deadline) {
-                    t1 = now;
-                    break;
-                }
-            }
-        }
-        uint64_t elapsed = t1 > t0 ? t1 - t0 : 1;
-        result->samples[s].elapsed_ns = elapsed;
-        result->samples[s].accesses = accesses;
-        result->samples[s].latency_ns = (double)elapsed / (double)accesses;
+    latency_worker_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.cfg = cfg;
+    ctx.result = result;
+    ctx.nodes = actual_nodes;
+    ctx.start = start;
+    ctx.batch_accesses = batch_passes * actual_nodes;
+
+    memcat_thread thread;
+    if (!memcat_thread_create(&thread, latency_worker, &ctx, err, errlen)) {
+        memcat_aligned_free(buffer);
+        memcat_latency_result_free(result);
+        return false;
     }
-    result->checksum = sink ^ memcat_latency_chase(start, 1);
+    memcat_thread_join(&thread);
+    if (ctx.failed) {
+        memcat_set_error(err, errlen, "%s",
+                         ctx.err[0] != '\0' ? ctx.err : "latency worker failed");
+        memcat_aligned_free(buffer);
+        memcat_latency_result_free(result);
+        return false;
+    }
 
     double *values = (double *)malloc((size_t)cfg->repeats * sizeof(double));
     if (values == NULL) {
         memcat_set_error(err, errlen, "out of memory while computing latency statistics");
-        free(buffer);
+        memcat_aligned_free(buffer);
         memcat_latency_result_free(result);
         return false;
     }
@@ -361,6 +503,6 @@ bool memcat_latency_run(const memcat_latency_config *cfg, memcat_latency_result 
     result->median_accesses_per_second =
         result->latency_ns.median > 0.0 ? 1e9 / result->latency_ns.median : 0.0;
 
-    free(buffer);
+    memcat_aligned_free(buffer);
     return true;
 }

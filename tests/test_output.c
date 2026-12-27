@@ -1,6 +1,7 @@
 #include "test_helpers.h"
 
 #include "memcat/bench.h"
+#include "memcat/compare.h"
 #include "memcat/latency.h"
 #include "memcat/output.h"
 #include "memcat/platform.h"
@@ -106,6 +107,8 @@ static void test_bench_output(void)
             CHECK(strstr(text, "\"schema\": \"memcat.v1\"") != NULL);
             CHECK(strstr(text, "\"command\": \"read\"") != NULL);
             CHECK(strstr(text, "\"environment\"") != NULL);
+            CHECK(strstr(text, "\"backends\"") != NULL);
+            CHECK(strstr(text, "\"runtime_supported\"") != NULL);
             CHECK(strstr(text, "\"cpu_model\"") != NULL);
             CHECK(strstr(text, "\"compiler\"") != NULL);
             CHECK(strstr(text, "\"gbps\"") != NULL);
@@ -173,7 +176,7 @@ static void test_latency_output(void)
             CHECK(strstr(text, "Latency (ns)") != NULL);
             CHECK(strstr(text, "Per-sample results") != NULL);
             CHECK(strstr(text, "dependency-chained pointer chase") != NULL);
-            CHECK(strstr(text, "single dependency chain") != NULL);
+            CHECK(strstr(text, "dedicated benchmark thread") != NULL);
             free(text);
         }
         fclose(f);
@@ -415,6 +418,98 @@ static void test_escaping_and_info(void)
     memcat_bench_result_free(&res);
 }
 
+static void test_compare_output(void)
+{
+    memcat_env env;
+    memcat_env_collect(&env);
+    memcat_bench_config base;
+    memcat_bench_config_init(&base);
+    base.mode = MEMCAT_BENCH_READ;
+    base.size_bytes = 128 * 1024;
+    base.warmup = 0;
+    base.repeats = 1;
+    base.warmup_time_ns = 0;
+    memcat_compare_result res;
+    char err[256] = "";
+    bool ok = memcat_compare_run(&base, &res, err, sizeof(err));
+    CHECK_MSG(ok, "compare failed: %s", err);
+    if (!ok) {
+        return;
+    }
+    CHECK(res.entry_count >= 10);
+    CHECK(res.executed_count >= 1);
+    CHECK(res.has_scalar_baseline);
+    bool scalar_seen = false;
+    size_t executed_seen = 0;
+    for (size_t i = 0; i < res.entry_count; i++) {
+        const memcat_compare_entry *e = &res.entries[i];
+        if (e->executed) {
+            executed_seen++;
+            CHECK(e->available);
+            CHECK(e->bench.aggregate_gbps.median > 0.0);
+            CHECK(e->has_scalar_baseline);
+            CHECK(e->checksum_matches_scalar);
+            CHECK(e->speedup_vs_scalar > 0.0);
+            if (e->kernel == MEMCAT_KERNEL_SCALAR) {
+                scalar_seen = true;
+                CHECK_NEAR(e->speedup_vs_scalar, 1.0, 1e-12);
+            }
+        } else {
+            CHECK(e->skip_reason[0] != '\0');
+        }
+    }
+    CHECK(scalar_seen);
+    CHECK_U64(executed_seen, res.executed_count);
+
+    FILE *f = tmpfile();
+    if (f != NULL) {
+        memcat_print_compare_table(f, &res, &env, MEMCAT_UNITS_GB);
+        char *text = slurp(f);
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(strstr(text, "backend comparison") != NULL);
+            CHECK(strstr(text, "Backend comparison") != NULL);
+            CHECK(strstr(text, "Unavailable backends") != NULL);
+            CHECK(strstr(text, "scalar") != NULL);
+            CHECK(strstr(text, "Speedup") != NULL);
+            free(text);
+        }
+        fclose(f);
+    }
+
+    f = tmpfile();
+    if (f != NULL) {
+        memcat_write_compare_json(f, &res, &env);
+        char *text = slurp(f);
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(strstr(text, "\"command\": \"compare\"") != NULL);
+            CHECK(strstr(text, "\"entries\"") != NULL);
+            CHECK(strstr(text, "\"speedup_vs_scalar\"") != NULL);
+            CHECK(strstr(text, "\"checksum_matches_scalar\"") != NULL);
+            CHECK(strstr(text, "\"executed\"") != NULL);
+            CHECK(strstr(text, ",\n  }") == NULL);
+            free(text);
+        }
+        fclose(f);
+    }
+
+    f = tmpfile();
+    if (f != NULL) {
+        memcat_write_compare_csv(f, &res, &env);
+        char *text = slurp(f);
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(strstr(text, "speedup_vs_scalar,checksum_matches_scalar") != NULL);
+            CHECK(strstr(text, "skip_reason") != NULL);
+            free(text);
+        }
+        fclose(f);
+    }
+    memcat_compare_result_free(&res);
+    CHECK(res.entries == NULL && res.entry_count == 0);
+}
+
 int main(void)
 {
     RUN_TEST(test_bench_output);
@@ -422,5 +517,6 @@ int main(void)
     RUN_TEST(test_sweep_output);
     RUN_TEST(test_scale_output);
     RUN_TEST(test_escaping_and_info);
+    RUN_TEST(test_compare_output);
     return TEST_SUMMARY();
 }

@@ -27,6 +27,8 @@ typedef struct {
     uint64_t passes;              /* passes per fixed-size sample */
     uint64_t warmup;              /* warm-up samples (fixed-size) or passes (duration) */
     uint64_t warmup_passes;       /* total untimed passes over the chain */
+    uint64_t warmup_time_ns;      /* additional minimum untimed warm-up time */
+    uint64_t min_sample_duration_ns; /* fixed-size: extend each sample to at least this */
     unsigned repeats;
     double duration_seconds;
     uint64_t duration_ns;
@@ -35,6 +37,15 @@ typedef struct {
     double median_accesses_per_second;
     uint64_t checksum; /* sink derived from the final pointer after warm-up/samples */
     memcat_latency_sample *samples; /* [repeats] */
+
+    /* Scheduling controls applied on the dedicated benchmark thread. */
+    memcat_qos_t qos;
+    bool qos_applied;
+    bool affinity_requested;
+    bool affinity_applied;
+    int *affinity_cpus; /* requested CPU list, [affinity_cpu_count] */
+    size_t affinity_cpu_count;
+    int cpu_actual; /* actual CPU when pinned, -1 otherwise */
 } memcat_latency_result;
 
 typedef struct {
@@ -46,6 +57,11 @@ typedef struct {
     unsigned repeats;
     memcat_run_mode run_mode;
     double duration_seconds;
+    uint64_t warmup_time_ns;         /* additional minimum untimed warm-up time */
+    uint64_t min_sample_duration_ns; /* fixed-size: extend each sample to at least this */
+    memcat_qos_t qos;
+    const int *affinity_cpus;
+    size_t affinity_cpu_count;
 } memcat_latency_config;
 
 void memcat_latency_config_init(memcat_latency_config *cfg);

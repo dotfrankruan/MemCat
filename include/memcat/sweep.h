@@ -52,6 +52,9 @@ typedef struct {
     unsigned threads;
     unsigned warmup;
     unsigned repeats;
+    uint64_t warmup_time_ns;         /* minimum untimed warm-up time per point */
+    uint64_t min_sample_bytes;       /* bandwidth: minimum payload per worker per sample */
+    uint64_t min_sample_duration_ns; /* minimum duration of each timed sample (0 = off) */
     uint64_t alignment;
     memcat_kernel_t kernel;
     memcat_qos_t qos;
@@ -63,6 +66,7 @@ typedef struct {
     uint64_t stride_bytes;
     uint64_t passes;
     uint64_t seed;
+    uint64_t min_sample_accesses; /* latency: minimum dependent loads per sample */
     /* Transition detection thresholds (percent) */
     double bandwidth_drop_threshold_pct;
     double latency_increase_threshold_pct;
@@ -80,7 +84,8 @@ typedef struct {
     uint64_t alignment;
     memcat_buffer_placement placement;
     char kernel_name[24];
-    uint64_t size_inner_basis; /* informational: minimum bytes per bandwidth sample */
+    uint64_t warmup_time_ns;
+    uint64_t min_sample_duration_ns;
     uint64_t stride_bytes;
     uint64_t passes_configured;
     uint64_t seed;

@@ -17,4 +17,12 @@
 #define _DARWIN_C_SOURCE 1
 #endif
 
+#if defined(__MINGW32__) && !defined(__USE_MINGW_ANSI_STDIO)
+#define __USE_MINGW_ANSI_STDIO 1 /* C99 printf formats such as %zu */
+#endif
+
+#if defined(_WIN32) && !defined(_WIN32_WINNT)
+#define _WIN32_WINNT 0x0601 /* Windows 7+: GetLogicalProcessorInformationEx, QPC */
+#endif
+
 #endif /* MEMCAT_FEATURE_H */

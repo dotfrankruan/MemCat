@@ -19,13 +19,13 @@
 static inline uint64_t load_u64(const uint8_t *p)
 {
     uint64_t value;
-    __builtin_memcpy(&value, p, sizeof(value));
+    memcpy(&value, p, sizeof(value));
     return value;
 }
 
 static inline void store_u64(uint8_t *p, uint64_t value)
 {
-    __builtin_memcpy(p, &value, sizeof(value));
+    memcpy(p, &value, sizeof(value));
 }
 
 /*
@@ -43,6 +43,13 @@ static inline uint64_t scalar_opaque_u64(uint64_t value)
 #endif
     return value;
 }
+
+#if defined(_MSC_VER) && !defined(__clang__)
+/* MSVC has no per-loop auto-vectorization switch; compile the scalar baseline
+ * functions without optimization so this backend stays a portable scalar
+ * reference on MSVC as well. */
+#pragma optimize("", off)
+#endif
 
 uint64_t memcat_read_scalar(const void *buf, size_t size)
 {
@@ -163,3 +170,7 @@ uint64_t memcat_copy_scalar(void *dst, const void *src, size_t size)
     memcat_keep(src, size);
     return 0;
 }
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)
+#endif

@@ -4,6 +4,7 @@
 #if MEMCAT_HAVE_NEON || defined(__ARM_NEON) || defined(__aarch64__)
 
 #include <arm_neon.h>
+#include <string.h>
 
 /*
  * NEON read kernel.
@@ -62,7 +63,7 @@ uint64_t memcat_read_neon(const void *buf, size_t size)
     uint64_t sink = vgetq_lane_u64(lanes, 0) ^ vgetq_lane_u64(lanes, 1);
     if (remaining >= 8) {
         uint64_t tail;
-        __builtin_memcpy(&tail, p, sizeof(tail));
+        memcpy(&tail, p, sizeof(tail));
         sink ^= tail;
         p += 8;
         remaining -= 8;

@@ -20,6 +20,9 @@ void memcat_sweep_config_init(memcat_sweep_config *cfg)
     cfg->threads = 1;
     cfg->warmup = MEMCAT_SWEEP_DEFAULT_WARMUP;
     cfg->repeats = MEMCAT_SWEEP_DEFAULT_REPEATS;
+    cfg->warmup_time_ns = 50ULL * 1000ULL * 1000ULL; /* 50 ms per point */
+    cfg->min_sample_bytes = MEMCAT_SWEEP_MIN_SAMPLE_BYTES;
+    cfg->min_sample_duration_ns = 500ULL * 1000ULL; /* 0.5 ms per timed sample */
     cfg->alignment = 64;
     cfg->kernel = MEMCAT_KERNEL_AUTO;
     cfg->qos = MEMCAT_QOS_DEFAULT;
@@ -30,6 +33,7 @@ void memcat_sweep_config_init(memcat_sweep_config *cfg)
     cfg->stride_bytes = 0; /* caller resolves the default cache-line stride */
     cfg->passes = 4;
     cfg->seed = MEMCAT_DEFAULT_LATENCY_SEED;
+    cfg->min_sample_accesses = MEMCAT_SWEEP_MIN_SAMPLE_ACCESSES;
     cfg->bandwidth_drop_threshold_pct = MEMCAT_SWEEP_DEFAULT_BW_DROP_PCT;
     cfg->latency_increase_threshold_pct = MEMCAT_SWEEP_DEFAULT_LATENCY_JUMP_PCT;
 }
@@ -166,6 +170,22 @@ bool memcat_sweep_validate(const memcat_sweep_config *cfg, char *err, size_t err
         memcat_set_error(err, errlen, "latency increase threshold must be greater than 0 percent");
         return false;
     }
+    if (cfg->warmup_time_ns > 3600ULL * MEMCAT_NS_PER_SECOND) {
+        memcat_set_error(err, errlen, "warm-up time must be at most 3600 seconds");
+        return false;
+    }
+    if (cfg->min_sample_duration_ns > 3600ULL * MEMCAT_NS_PER_SECOND) {
+        memcat_set_error(err, errlen, "minimum sample duration must be at most 3600 seconds");
+        return false;
+    }
+    if (cfg->min_sample_bytes > (1ULL << 40)) {
+        memcat_set_error(err, errlen, "minimum sample bytes must be at most 1 TiB");
+        return false;
+    }
+    if (cfg->min_sample_accesses > 1000000000000ULL) {
+        memcat_set_error(err, errlen, "minimum sample accesses must be at most 1e12");
+        return false;
+    }
 
     uint64_t *sizes = NULL;
     size_t count = 0;
@@ -189,6 +209,8 @@ bool memcat_sweep_validate(const memcat_sweep_config *cfg, char *err, size_t err
         bc.threads = cfg->threads;
         bc.warmup = cfg->warmup;
         bc.repeats = cfg->repeats;
+        bc.warmup_time_ns = cfg->warmup_time_ns;
+        bc.min_sample_duration_ns = cfg->min_sample_duration_ns;
         bc.alignment = cfg->alignment;
         bc.placement = cfg->placement;
         bc.inner_iterations = 1;
@@ -212,8 +234,8 @@ bool memcat_sweep_validate(const memcat_sweep_config *cfg, char *err, size_t err
             return false;
         }
         if (cfg->stride_bytes < sizeof(uintptr_t)) {
-            memcat_set_error(err, errlen, "latency stride must be at least %zu bytes",
-                             sizeof(uintptr_t));
+            memcat_set_error(err, errlen, "latency stride must be at least %llu bytes",
+                             (unsigned long long)sizeof(uintptr_t));
             return false;
         }
         memcat_latency_config lc;
@@ -225,6 +247,11 @@ bool memcat_sweep_validate(const memcat_sweep_config *cfg, char *err, size_t err
         lc.warmup = cfg->warmup;
         lc.repeats = cfg->repeats;
         lc.run_mode = MEMCAT_RUN_FIXED_SIZE;
+        lc.warmup_time_ns = cfg->warmup_time_ns;
+        lc.min_sample_duration_ns = cfg->min_sample_duration_ns;
+        lc.qos = cfg->qos;
+        lc.affinity_cpus = cfg->affinity_cpus;
+        lc.affinity_cpu_count = cfg->affinity_cpu_count;
         if (!memcat_latency_validate(&lc, err, errlen)) {
             return false;
         }
@@ -379,13 +406,17 @@ bool memcat_sweep_run(const memcat_sweep_config *cfg, const memcat_cache_info *c
     result->threads = cfg->threads;
     result->warmup = cfg->warmup;
     result->repeats = cfg->repeats;
+    result->warmup_time_ns = cfg->warmup_time_ns;
+    result->min_sample_duration_ns = cfg->min_sample_duration_ns;
     result->alignment = cfg->alignment;
     result->placement = cfg->placement;
     result->stride_bytes = cfg->stride_bytes;
     result->passes_configured = cfg->passes;
     result->seed = cfg->seed;
-    result->min_sample_bytes = MEMCAT_SWEEP_MIN_SAMPLE_BYTES;
-    result->min_sample_accesses = MEMCAT_SWEEP_MIN_SAMPLE_ACCESSES;
+    result->min_sample_bytes =
+        cfg->metric == MEMCAT_SWEEP_BANDWIDTH ? cfg->min_sample_bytes : 0;
+    result->min_sample_accesses =
+        cfg->metric == MEMCAT_SWEEP_LATENCY ? cfg->min_sample_accesses : 0;
     result->bandwidth_drop_threshold_pct = cfg->bandwidth_drop_threshold_pct;
     result->latency_increase_threshold_pct = cfg->latency_increase_threshold_pct;
     if (cfg->metric == MEMCAT_SWEEP_BANDWIDTH) {
@@ -413,7 +444,9 @@ bool memcat_sweep_run(const memcat_sweep_config *cfg, const memcat_cache_info *c
             const uint64_t nodes = size / cfg->stride_bytes;
             uint64_t passes_eff = cfg->passes;
             const uint64_t needed =
-                (MEMCAT_SWEEP_MIN_SAMPLE_ACCESSES + nodes - 1) / nodes;
+                cfg->min_sample_accesses == 0
+                    ? 0
+                    : cfg->min_sample_accesses / nodes + (cfg->min_sample_accesses % nodes != 0);
             if (needed > passes_eff) {
                 passes_eff = needed;
             }
@@ -426,6 +459,11 @@ bool memcat_sweep_run(const memcat_sweep_config *cfg, const memcat_cache_info *c
             lc.warmup = cfg->warmup;
             lc.repeats = cfg->repeats;
             lc.run_mode = MEMCAT_RUN_FIXED_SIZE;
+            lc.warmup_time_ns = cfg->warmup_time_ns;
+            lc.min_sample_duration_ns = cfg->min_sample_duration_ns;
+            lc.qos = cfg->qos;
+            lc.affinity_cpus = cfg->affinity_cpus;
+            lc.affinity_cpu_count = cfg->affinity_cpu_count;
 
             memcat_latency_result lr;
             if (!memcat_latency_run(&lc, &lr, err, errlen)) {
@@ -451,7 +489,10 @@ bool memcat_sweep_run(const memcat_sweep_config *cfg, const memcat_cache_info *c
             }
             memcat_latency_result_free(&lr);
         } else {
-            uint64_t inner = (MEMCAT_SWEEP_MIN_SAMPLE_BYTES + size - 1) / size;
+            uint64_t inner = cfg->min_sample_bytes == 0
+                                 ? 1
+                                 : cfg->min_sample_bytes / size +
+                                       (cfg->min_sample_bytes % size != 0);
             if (inner < 1) {
                 inner = 1;
             }
@@ -463,6 +504,8 @@ bool memcat_sweep_run(const memcat_sweep_config *cfg, const memcat_cache_info *c
             bc.threads = cfg->threads;
             bc.warmup = cfg->warmup;
             bc.repeats = cfg->repeats;
+            bc.warmup_time_ns = cfg->warmup_time_ns;
+            bc.min_sample_duration_ns = cfg->min_sample_duration_ns;
             bc.alignment = cfg->alignment;
             bc.placement = cfg->placement;
             bc.inner_iterations = inner;

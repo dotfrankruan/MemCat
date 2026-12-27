@@ -1,6 +1,7 @@
 #include "memcat/feature.h"
 #include "memcat/cli.h"
 #include "memcat/bench.h"
+#include "memcat/compare.h"
 #include "memcat/latency.h"
 #include "memcat/memcat.h"
 #include "memcat/memory.h"
@@ -33,6 +34,8 @@ typedef struct {
     unsigned repeats;
     bool warmup_set;
     unsigned warmup;
+    bool warmup_time_set;
+    double warmup_time_seconds;
     bool kernel_set;
     memcat_kernel_t kernel;
     bool align_set;
@@ -63,6 +66,12 @@ typedef struct {
     double bw_drop_threshold;
     bool lat_jump_set;
     double lat_jump_threshold;
+    bool min_sample_bytes_set;
+    uint64_t min_sample_bytes;
+    bool min_sample_accesses_set;
+    uint64_t min_sample_accesses;
+    bool sample_time_set;
+    double sample_time_seconds;
     const char *json_path;
     const char *csv_path;
 } cli_options;
@@ -118,44 +127,56 @@ static void print_help(FILE *f, const char *topic)
     if (topic != NULL) {
         fprintf(f, "Help for command '%s' (general option reference follows)\n\n", topic);
     }
-    fprintf(f, "%s %s - memory hierarchy benchmarking for AArch64 (NEON, scalar, optional asm)\n\n",
+    fprintf(f, "%s %s - cross-architecture memory hierarchy benchmarking suite\n\n",
             MEMCAT_NAME, MEMCAT_VERSION_STRING);
     fputs("Usage:\n"
           "  memcat <command> [options]\n"
           "  memcat help [command]\n"
           "  memcat --version\n\n"
           "Commands:\n"
-          "  read       Sequential read bandwidth (NEON / scalar / optional AArch64 asm)\n"
+          "  read       Sequential read bandwidth (selectable SIMD backend)\n"
           "  write      Sequential write bandwidth\n"
           "  copy       Memory copy bandwidth (src -> dst)\n"
           "  latency    Random-access latency via dependency-chained pointer chasing\n"
           "  sweep      Automatic working-set size sweep (bandwidth or latency)\n"
           "  scale      Multithreaded bandwidth scaling across thread counts\n"
-          "  info       Show CPU, OS, cache, compiler and build information\n"
+          "  compare    Measure every supported backend under identical configuration\n"
+          "  info       Show CPU, OS, cache, compiler, build and backend availability\n"
           "  help       Show this help (optionally for one command)\n\n"
           "Common options:\n"
-          "  --size <size>        Working set per thread (read/write/copy/scale) or total working\n"
-          "                       set (latency). Default 64M. Suffixes: B, K/KiB, M/MiB, G/GiB,\n"
-          "                       T/TiB are binary (1024^n); KB, MB, GB, TB are decimal (1000^n).\n"
-          "  --threads <n|list>   Worker count for read/write/copy/sweep; comma list for scale,\n"
-          "                       e.g. 1,2,4,6,8,10. Default 1 (scale default 1,2,4). Latency is\n"
-          "                       single-threaded (one dependency chain).\n"
+          "  --size <size>        Working set per thread (read/write/copy/scale/compare) or total\n"
+          "                       working set (latency). Default 64M. Suffixes: B, K/KiB, M/MiB,\n"
+          "                       G/GiB, T/TiB are binary (1024^n); KB, MB, GB, TB are decimal.\n"
+          "  --threads <n|list>   Worker count for read/write/copy/sweep/compare; comma list for\n"
+          "                       scale, e.g. 1,2,4,6,8,10. Default 1 (scale default 1,2,4).\n"
+          "                       Latency is single-threaded (one dependency chain).\n"
           "  --duration <sec>     Fixed-duration mode: each timed sample runs for this many\n"
           "                       seconds (0 < sec <= 86400). Default is fixed transfer size.\n"
           "  --repeats <n>        Timed samples (default 1; sweep default 5).\n"
           "  --warmup <n>         Untimed warm-up passes/samples (default 1; sweep default 2).\n"
-          "  --kernel <name>      auto | neon | scalar | asm (default auto: NEON when available).\n"
-          "                       'asm' requires a build with -DMEMCAT_ENABLE_ASM=ON.\n"
+          "  --warmup-time <sec>  Additional minimum untimed warm-up time per worker/sweep point.\n"
+          "                       Default 0 for direct benchmarks; sweep default 0.05 s.\n"
+          "  --kernel <name>      Backend selection. Names: auto, scalar, neon, asm, sve, sve2,\n"
+          "                       sse2, avx2, avx512, rvv, vsx. Default auto (AArch64: NEON;\n"
+          "                       x86-64: AVX2 then SSE2; RISC-V: RVV; POWER: VSX; else scalar).\n"
+          "                       auto deliberately never picks the widest ISA (SVE/SVE-512) as\n"
+          "                       a blanket default; use compare to check what is fastest here.\n"
+          "                       Backends compiled for another architecture or unsupported by\n"
+          "                       the CPU/OS are rejected with an explanation.\n"
           "  --align <size>       Buffer alignment in bytes (power of two >= 16; default is\n"
           "                       max(64, OS-reported cache line size)).\n"
           "  --units <gb|gib>     Primary table unit: GB/s = 10^9 B/s or GiB/s = 2^30 B/s.\n"
           "                       JSON and CSV always export both GB/s and GiB/s.\n"
-          "  --qos <class>        macOS worker QoS: default | user-interactive | user-initiated |\n"
-          "                       utility | background. Only 'default' is valid on Linux. QoS is\n"
-          "                       a scheduling hint, never strict CPU affinity.\n"
-          "  --affinity <list>    Linux CPU pinning: ids/ranges, e.g. 0-3,6. Worker i is pinned\n"
-          "                       to cpus[i % count] via sched_setaffinity. Ignored with a warning\n"
-          "                       on macOS, which has no strict CPU affinity API (use --qos).\n"
+          "  --qos <class>        macOS scheduling hint: default | user-interactive |\n"
+          "                       user-initiated | utility | background. Applied to worker\n"
+          "                       threads (latency uses its dedicated benchmark thread). Only\n"
+          "                       'default' is valid on Linux/FreeBSD/Windows. QoS is a hint,\n"
+          "                       never strict affinity.\n"
+          "  --affinity <list>    CPU pinning: ids/ranges, e.g. 0-3,6. Linux uses\n"
+          "                       sched_setaffinity, FreeBSD cpuset_setaffinity, Windows\n"
+          "                       SetThreadAffinityMask (CPUs 0-63); worker i uses\n"
+          "                       cpus[i % count], latency uses the first listed CPU. On macOS\n"
+          "                       this warns and is ignored (no strict CPU pinning API).\n"
           "  --shared-buffer      Share the source buffer across workers (read/copy only). The\n"
           "                       default is a separate buffer per worker; copy keeps private\n"
           "                       destinations. Shared writes are rejected (data race).\n"
@@ -164,6 +185,15 @@ static void print_help(FILE *f, const char *topic)
           "  --csv <path|->       Write CSV export to a file, or '-' for CSV on stdout (suppresses\n"
           "                       the human table).\n"
           "  -h, --help           Show help (also accepted after a command).\n\n"
+          "Timing refinement options:\n"
+          "  --sample-time <sec>  latency, or sweep: minimum wall duration of each fixed-work\n"
+          "                       timed sample (0 disables; sweep default 0.0005 s). Extra passes\n"
+          "                       are added until both the work and time floors are met; elapsed\n"
+          "                       time and bytes are measured over the actual work done.\n"
+          "  --min-sample-bytes <size>  Bandwidth sweep: minimum payload bytes per worker per\n"
+          "                       timed sample (default 8M; 0 means one pass).\n"
+          "  --min-sample-accesses <n>  Latency sweep: minimum dependent loads per timed sample\n"
+          "                       (default 262144).\n\n"
           "Latency options (latency, or sweep --mode latency):\n"
           "  --stride <size>      Byte stride between chain nodes (default: cache line size).\n"
           "  --passes <n>         Chain passes per timed sample in fixed-size mode (default 4).\n"
@@ -177,17 +207,21 @@ static void print_help(FILE *f, const char *topic)
           "  --stride/--passes/--seed   Latency sweep parameters (only with --mode latency).\n"
           "  --bw-drop-threshold <pct>   Flag candidate bandwidth drops >= pct (default 15).\n"
           "  --lat-jump-threshold <pct>  Flag candidate latency jumps >= pct (default 25).\n\n"
-          "Scale options:\n"
+          "Scale and compare options:\n"
           "  --mode <mode>        read | write | copy (default read).\n"
-          "  --threads <list>     Comma-separated counts, sorted and de-duplicated\n"
-          "                       (default 1,2,4).\n\n"
+          "  scale --threads <list>     Comma-separated counts, sorted and de-duplicated\n"
+          "                       (default 1,2,4).\n"
+          "  compare              Runs every available backend with the same configuration,\n"
+          "                       reports aggregate/per-thread statistics, speedup vs scalar and\n"
+          "                       checksum agreement; unavailable backends are listed with why.\n\n"
           "Units and measurement interpretation:\n"
           "  GB/s = 10^9 bytes/s; GiB/s = 2^30 bytes/s; 1 GiB/s = 1.073741824 GB/s.\n"
           "  Latency is always reported in nanoseconds (ns).\n"
           "  Reported bandwidth is EFFECTIVE APPLICATION BANDWIDTH on payload bytes, not\n"
           "  physical DRAM traffic. Copy counts each copied byte once (payload), while DRAM\n"
           "  sees a read and a write; writes may also incur write-allocate/RFO traffic.\n"
-          "  Sweep transitions are heuristic candidates, never confirmed cache levels.\n\n"
+          "  Per-thread statistics report median and mean separately. Sweep transitions are\n"
+          "  heuristic candidates, never confirmed cache levels.\n\n"
           "Examples:\n"
           "  memcat read --size 256M --threads 4\n"
           "  memcat write --size 256M --threads 10\n"
@@ -195,6 +229,7 @@ static void print_help(FILE *f, const char *topic)
           "  memcat latency --size 64M\n"
           "  memcat sweep --min 4K --max 512M\n"
           "  memcat scale --size 256M --threads 1,2,4,6,8,10\n"
+          "  memcat compare --size 256M --mode read --json compare.json\n"
           "  memcat read --size 256M --threads 8 --duration 2 --repeats 3 --json out.json\n"
           "  memcat sweep --mode read --min 4K --max 256M --factor 1.5 --csv sweep.csv\n",
           f);
@@ -369,10 +404,39 @@ static void parse_options(const char *cmd, int argc, char **argv, cli_options *o
             const char *v = opt_value(argc, argv, &i, "--warmup", iv);
             opts->warmup = uint_opt("--warmup", v, 0, MEMCAT_MAX_WARMUP);
             opts->warmup_set = true;
+        } else if (opt_match(arg, "--warmup-time", &iv)) {
+            const char *v = opt_value(argc, argv, &i, "--warmup-time", iv);
+            double d = double_opt("--warmup-time", v);
+            if (d > 3600.0) {
+                usage_die("--warmup-time must be between 0 and 3600 seconds (got '%s')", v);
+            }
+            opts->warmup_time_seconds = d;
+            opts->warmup_time_set = true;
+        } else if (opt_match(arg, "--min-sample-bytes", &iv)) {
+            const char *v = opt_value(argc, argv, &i, "--min-sample-bytes", iv);
+            opts->min_sample_bytes = size_opt("--min-sample-bytes", v);
+            opts->min_sample_bytes_set = true;
+        } else if (opt_match(arg, "--min-sample-accesses", &iv)) {
+            const char *v = opt_value(argc, argv, &i, "--min-sample-accesses", iv);
+            char err[192] = "";
+            if (!memcat_parse_u64(v, &opts->min_sample_accesses, err, sizeof(err))) {
+                usage_die("invalid value for --min-sample-accesses: %s", err);
+            }
+            opts->min_sample_accesses_set = true;
+        } else if (opt_match(arg, "--sample-time", &iv)) {
+            const char *v = opt_value(argc, argv, &i, "--sample-time", iv);
+            double d = double_opt("--sample-time", v);
+            if (d > 3600.0) {
+                usage_die("--sample-time must be between 0 and 3600 seconds (got '%s')", v);
+            }
+            opts->sample_time_seconds = d;
+            opts->sample_time_set = true;
         } else if (opt_match(arg, "--kernel", &iv)) {
             const char *v = opt_value(argc, argv, &i, "--kernel", iv);
             if (!memcat_kernel_parse(v, &opts->kernel)) {
-                usage_die("invalid value for --kernel: '%s' (use auto, neon, scalar or asm)", v);
+                usage_die("invalid value for --kernel: '%s' (use auto, scalar, neon, asm, sve, "
+                          "sve2, sse2, avx2, avx512, rvv or vsx)",
+                          v);
             }
             opts->kernel_set = true;
         } else if (opt_match(arg, "--align", &iv)) {
@@ -517,6 +581,15 @@ static void close_outputs(cli_outputs *out)
 /* Shared command helpers                                                    */
 /* ========================================================================= */
 
+static uint64_t seconds_to_ns(double seconds)
+{
+    if (!(seconds > 0.0)) {
+        return 0;
+    }
+    double ns = seconds * (double)MEMCAT_NS_PER_SECOND;
+    return (uint64_t)(ns + 0.5);
+}
+
 static uint64_t default_alignment(const memcat_env *env)
 {
     uint64_t line = env->cache.line_size_bytes;
@@ -574,7 +647,7 @@ static void warn_affinity_if_unsupported(cli_options *opts)
     if (!opts->affinity_set || memcat_platform_supports_affinity()) {
         return;
     }
-#if defined(__APPLE__)
+#if MEMCAT_OS_MACOS
     fputs("memcat: warning: --affinity is not supported on macOS (no strict CPU pinning API); "
           "ignoring it. Use --qos to influence P/E-core scheduling.\n",
           stderr);
@@ -620,6 +693,9 @@ static void run_bench_command(const char *cmd, memcat_bench_mode mode, const cli
     if (has_latency_only_options(opts)) {
         usage_die("--stride/--passes/--seed only apply to latency benchmarks");
     }
+    if (opts->min_sample_bytes_set || opts->min_sample_accesses_set || opts->sample_time_set) {
+        usage_die("--min-sample-bytes/--min-sample-accesses/--sample-time only apply to sweeps");
+    }
     if (opts->threads_set && opts->thread_count != 1) {
         usage_die("'%s' takes a single --threads value; use 'memcat scale --threads ...' for "
                   "thread scaling",
@@ -635,6 +711,8 @@ static void run_bench_command(const char *cmd, memcat_bench_mode mode, const cli
     cfg.threads = opts->threads_set ? opts->threads[0] : 1;
     cfg.warmup = opts->warmup_set ? opts->warmup : 1;
     cfg.repeats = opts->repeats_set ? opts->repeats : 1;
+    cfg.warmup_time_ns = opts->warmup_time_set ? seconds_to_ns(opts->warmup_time_seconds) : 0;
+    cfg.min_sample_duration_ns = 0;
     cfg.run_mode = opts->duration_set ? MEMCAT_RUN_FIXED_DURATION : MEMCAT_RUN_FIXED_SIZE;
     cfg.duration_seconds = opts->duration_set ? opts->duration_seconds : 1.0;
     cfg.alignment = opts->align_set ? opts->align : default_alignment(env);
@@ -671,7 +749,8 @@ static void run_bench_command(const char *cmd, memcat_bench_mode mode, const cli
     memcat_bench_result_free(&res);
 }
 
-static void run_latency_command(const cli_options *opts, const memcat_env *env, cli_outputs *out)
+static void run_latency_command(const cli_options *opts, cli_options *mutable_opts,
+                                const memcat_env *env, cli_outputs *out)
 {
     if (opts->shared_buffer) {
         usage_die("--shared-buffer is not applicable to latency");
@@ -682,6 +761,9 @@ static void run_latency_command(const cli_options *opts, const memcat_env *env, 
     if (has_sweep_only_options(opts)) {
         usage_die("sweep options (--min/--max/--factor/--mode/...) are not valid for 'latency'");
     }
+    if (opts->min_sample_bytes_set || opts->min_sample_accesses_set) {
+        usage_die("--min-sample-bytes/--min-sample-accesses only apply to sweeps");
+    }
     if (opts->kernel_set && opts->kernel != MEMCAT_KERNEL_AUTO) {
         usage_die("--kernel does not apply to latency (pointer chasing uses scalar dependent "
                   "loads)");
@@ -689,14 +771,8 @@ static void run_latency_command(const cli_options *opts, const memcat_env *env, 
     if (opts->threads_set && (opts->thread_count != 1 || opts->threads[0] != 1)) {
         usage_die("latency is single-threaded (one dependency chain); use --threads 1");
     }
-    if (opts->qos_set && opts->qos != MEMCAT_QOS_DEFAULT) {
-        usage_die("--qos applies to worker threads of throughput benchmarks; latency runs one "
-                  "chain on the calling thread");
-    }
-    if (opts->affinity_set) {
-        usage_die("--affinity applies to worker threads of throughput benchmarks; latency runs "
-                  "one chain on the calling thread");
-    }
+    warn_affinity_if_unsupported(mutable_opts);
+    check_qos_supported(opts);
 
     memcat_latency_config cfg;
     memcat_latency_config_init(&cfg);
@@ -708,6 +784,11 @@ static void run_latency_command(const cli_options *opts, const memcat_env *env, 
     cfg.passes = opts->passes_set ? opts->passes : 4;
     cfg.warmup = opts->warmup_set ? opts->warmup : 1;
     cfg.repeats = opts->repeats_set ? opts->repeats : 1;
+    cfg.warmup_time_ns = opts->warmup_time_set ? seconds_to_ns(opts->warmup_time_seconds) : 0;
+    cfg.min_sample_duration_ns = opts->sample_time_set ? seconds_to_ns(opts->sample_time_seconds) : 0;
+    cfg.qos = opts->qos;
+    cfg.affinity_cpus = mutable_opts->affinity;
+    cfg.affinity_cpu_count = mutable_opts->affinity_count;
     cfg.run_mode = opts->duration_set ? MEMCAT_RUN_FIXED_DURATION : MEMCAT_RUN_FIXED_SIZE;
     cfg.duration_seconds = opts->duration_set ? opts->duration_seconds : 1.0;
 
@@ -740,7 +821,7 @@ static void run_sweep_command(const cli_options *opts, cli_options *mutable_opts
     }
     if (opts->duration_set) {
         usage_die("--duration is not applicable to sweep (sweep uses fixed-work samples with "
-                  "adaptive inner iterations)");
+                  "adaptive inner iterations and optional minimum sample time)");
     }
     if (opts->threads_set && opts->thread_count != 1) {
         usage_die("sweep takes a single --threads value");
@@ -769,20 +850,22 @@ static void run_sweep_command(const cli_options *opts, cli_options *mutable_opts
             usage_die("--kernel does not apply to latency sweeps (pointer chasing uses scalar "
                       "dependent loads)");
         }
-        if (opts->qos_set && opts->qos != MEMCAT_QOS_DEFAULT) {
-            usage_die("--qos applies to worker threads of throughput benchmarks; latency sweeps "
-                      "are single-threaded");
-        }
-        if (opts->affinity_set) {
-            usage_die("--affinity applies to worker threads of throughput benchmarks; latency "
-                      "sweeps are single-threaded");
+        if (opts->min_sample_bytes_set) {
+            usage_die("--min-sample-bytes only applies to bandwidth sweeps; use "
+                      "--min-sample-accesses for latency sweeps");
         }
         if (threads != 1) {
             usage_die("latency sweep is single-threaded; use --threads 1");
         }
+        warn_affinity_if_unsupported(mutable_opts);
+        check_qos_supported(opts);
     } else {
         if (has_latency_only_options(opts)) {
             usage_die("--stride/--passes/--seed only apply to latency sweeps (--mode latency)");
+        }
+        if (opts->min_sample_accesses_set) {
+            usage_die("--min-sample-accesses only applies to latency sweeps (--mode latency); "
+                      "use --min-sample-bytes/--sample-time for bandwidth sweeps");
         }
         warn_affinity_if_unsupported(mutable_opts);
         check_qos_supported(opts);
@@ -799,6 +882,18 @@ static void run_sweep_command(const cli_options *opts, cli_options *mutable_opts
     cfg.threads = threads;
     cfg.warmup = opts->warmup_set ? opts->warmup : MEMCAT_SWEEP_DEFAULT_WARMUP;
     cfg.repeats = opts->repeats_set ? opts->repeats : MEMCAT_SWEEP_DEFAULT_REPEATS;
+    if (opts->warmup_time_set) {
+        cfg.warmup_time_ns = seconds_to_ns(opts->warmup_time_seconds);
+    }
+    if (opts->sample_time_set) {
+        cfg.min_sample_duration_ns = seconds_to_ns(opts->sample_time_seconds);
+    }
+    if (opts->min_sample_bytes_set) {
+        cfg.min_sample_bytes = opts->min_sample_bytes;
+    }
+    if (opts->min_sample_accesses_set) {
+        cfg.min_sample_accesses = opts->min_sample_accesses;
+    }
     cfg.alignment = opts->align_set ? opts->align : default_alignment(env);
     cfg.kernel = metric == MEMCAT_SWEEP_LATENCY ? MEMCAT_KERNEL_AUTO : opts->kernel;
     cfg.qos = opts->qos;
@@ -845,9 +940,10 @@ static void run_scale_command(const cli_options *opts, cli_options *mutable_opts
                               const memcat_env *env, cli_outputs *out)
 {
     if (opts->factor_set || opts->min_set || opts->max_set || opts->bw_drop_set ||
-        opts->lat_jump_set || has_latency_only_options(opts)) {
-        usage_die("sweep and latency options (--min/--max/--factor/--stride/--passes/--seed/...) "
-                  "are not valid for 'scale'");
+        opts->lat_jump_set || has_latency_only_options(opts) || opts->min_sample_bytes_set ||
+        opts->min_sample_accesses_set || opts->sample_time_set) {
+        usage_die("sweep and latency options (--min/--max/--factor/--stride/--passes/--seed/"
+                  "--min-sample-*/--sample-time) are not valid for 'scale'");
     }
     memcat_bench_mode mode = MEMCAT_BENCH_READ;
     if (opts->mode_set && !memcat_bench_mode_parse(opts->mode_text, &mode)) {
@@ -878,6 +974,7 @@ static void run_scale_command(const cli_options *opts, cli_options *mutable_opts
     cfg.size_bytes = opts->size_set ? opts->size : 64ULL * 1024ULL * 1024ULL;
     cfg.warmup = opts->warmup_set ? opts->warmup : 1;
     cfg.repeats = opts->repeats_set ? opts->repeats : 1;
+    cfg.warmup_time_ns = opts->warmup_time_set ? seconds_to_ns(opts->warmup_time_seconds) : 0;
     cfg.duration_seconds = opts->duration_set ? opts->duration_seconds : 1.0;
     cfg.alignment = opts->align_set ? opts->align : default_alignment(env);
     cfg.inner_iterations = 1;
@@ -914,20 +1011,91 @@ static void run_scale_command(const cli_options *opts, cli_options *mutable_opts
     memcat_scale_result_free(&res);
 }
 
+static void run_compare_command(const cli_options *opts, cli_options *mutable_opts,
+                                const memcat_env *env, cli_outputs *out)
+{
+    if (opts->kernel_set) {
+        usage_die("'compare' measures every available kernel; --kernel is not applicable");
+    }
+    if (opts->factor_set || opts->min_set || opts->max_set || opts->bw_drop_set ||
+        opts->lat_jump_set || has_latency_only_options(opts) || opts->min_sample_bytes_set ||
+        opts->min_sample_accesses_set || opts->sample_time_set) {
+        usage_die("sweep and latency options (--min/--max/--factor/--stride/--passes/--seed/"
+                  "--min-sample-*/--sample-time) are not valid for 'compare'");
+    }
+    if (opts->threads_set && opts->thread_count != 1) {
+        usage_die("'compare' takes a single --threads value");
+    }
+    memcat_bench_mode mode = MEMCAT_BENCH_READ;
+    if (opts->mode_set && !memcat_bench_mode_parse(opts->mode_text, &mode)) {
+        usage_die("invalid value for --mode: '%s' (compare supports read, write or copy)",
+                  opts->mode_text);
+    }
+    warn_affinity_if_unsupported(mutable_opts);
+    check_qos_supported(opts);
+
+    memcat_bench_config base;
+    memcat_bench_config_init(&base);
+    base.mode = mode;
+    base.size_bytes = opts->size_set ? opts->size : 64ULL * 1024ULL * 1024ULL;
+    base.threads = opts->threads_set ? opts->threads[0] : 1;
+    base.warmup = opts->warmup_set ? opts->warmup : 1;
+    base.repeats = opts->repeats_set ? opts->repeats : 1;
+    base.warmup_time_ns = opts->warmup_time_set ? seconds_to_ns(opts->warmup_time_seconds) : 0;
+    base.min_sample_duration_ns = 0;
+    base.run_mode = opts->duration_set ? MEMCAT_RUN_FIXED_DURATION : MEMCAT_RUN_FIXED_SIZE;
+    base.duration_seconds = opts->duration_set ? opts->duration_seconds : 1.0;
+    base.alignment = opts->align_set ? opts->align : default_alignment(env);
+    base.placement = opts->shared_buffer ? MEMCAT_BUFFERS_SHARED : MEMCAT_BUFFERS_SEPARATE;
+    base.inner_iterations = 1;
+    base.kernel = MEMCAT_KERNEL_AUTO;
+    base.qos = opts->qos;
+    base.affinity_cpus = mutable_opts->affinity;
+    base.affinity_cpu_count = mutable_opts->affinity_count;
+    base.write_seed = MEMCAT_DEFAULT_WRITE_SEED;
+
+    char err[256] = "";
+    if (!memcat_bench_validate(&base, err, sizeof(err))) {
+        usage_die("%s", err);
+    }
+    warn_oversubscription(base.threads, env);
+    warn_memory_pressure(bench_allocation_bytes(base.mode, base.placement, base.size_bytes,
+                                                 base.threads),
+                         env);
+
+    memcat_compare_result res;
+    if (!memcat_compare_run(&base, &res, err, sizeof(err))) {
+        runtime_die("%s", err);
+    }
+    if (out->table) {
+        memcat_print_compare_table(stdout, &res, env, opts->units);
+    }
+    if (out->json_file != NULL) {
+        memcat_write_compare_json(out->json_file, &res, env);
+    }
+    if (out->csv_file != NULL) {
+        memcat_write_compare_csv(out->csv_file, &res, env);
+    }
+    memcat_compare_result_free(&res);
+}
+
 static bool has_benchmark_options(const cli_options *opts)
 {
     return opts->size_set || opts->threads_set || opts->duration_set || opts->repeats_set ||
            opts->warmup_set || opts->kernel_set || opts->align_set || opts->stride_set ||
            opts->passes_set || opts->seed_set || opts->factor_set || opts->min_set ||
            opts->max_set || opts->mode_set || opts->units_set || opts->qos_set ||
-           opts->affinity_set || opts->shared_buffer || opts->bw_drop_set || opts->lat_jump_set;
+           opts->affinity_set || opts->shared_buffer || opts->bw_drop_set || opts->lat_jump_set ||
+           opts->warmup_time_set || opts->min_sample_bytes_set ||
+           opts->min_sample_accesses_set || opts->sample_time_set;
 }
 
 static bool is_known_command(const char *cmd)
 {
     return strcmp(cmd, "read") == 0 || strcmp(cmd, "write") == 0 || strcmp(cmd, "copy") == 0 ||
            strcmp(cmd, "latency") == 0 || strcmp(cmd, "sweep") == 0 ||
-           strcmp(cmd, "scale") == 0 || strcmp(cmd, "info") == 0;
+           strcmp(cmd, "scale") == 0 || strcmp(cmd, "compare") == 0 ||
+           strcmp(cmd, "info") == 0;
 }
 
 int memcat_cli_main(int argc, char **argv)
@@ -997,11 +1165,13 @@ int memcat_cli_main(int argc, char **argv)
     } else if (strcmp(cmd, "copy") == 0) {
         run_bench_command(cmd, MEMCAT_BENCH_COPY, &opts, &opts, &env, &out);
     } else if (strcmp(cmd, "latency") == 0) {
-        run_latency_command(&opts, &env, &out);
+        run_latency_command(&opts, &opts, &env, &out);
     } else if (strcmp(cmd, "sweep") == 0) {
         run_sweep_command(&opts, &opts, &env, &out);
     } else if (strcmp(cmd, "scale") == 0) {
         run_scale_command(&opts, &opts, &env, &out);
+    } else if (strcmp(cmd, "compare") == 0) {
+        run_compare_command(&opts, &opts, &env, &out);
     }
 
     close_outputs(&out);

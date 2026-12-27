@@ -2,7 +2,12 @@
 
 #include "memcat/latency.h"
 #include "memcat/memory.h"
+#include "memcat/platform.h"
 #include "memcat/util.h"
+
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 static void test_chain_build_and_validate(void)
 {
@@ -268,6 +273,122 @@ static void test_validation_and_defaults(void)
     CHECK_U64(memcat_latency_default_stride(8), 8);
 }
 
+static void test_timing_refinement(void)
+{
+    memcat_latency_config cfg;
+    memcat_latency_config_init(&cfg);
+    cfg.size_bytes = 8 * 1024;
+    cfg.stride_bytes = 64;
+    cfg.passes = 1;
+    cfg.warmup = 0;
+    cfg.repeats = 2;
+    cfg.warmup_time_ns = 10ULL * 1000ULL * 1000ULL;
+    cfg.min_sample_duration_ns = 2ULL * 1000ULL * 1000ULL;
+
+    const uint64_t wall_start = memcat_now_ns();
+    memcat_latency_result res;
+    char err[256] = "";
+    bool ok = memcat_latency_run(&cfg, &res, err, sizeof(err));
+    const uint64_t wall_end = memcat_now_ns();
+    CHECK_MSG(ok, "latency refinement run failed: %s", err);
+    if (!ok) {
+        return;
+    }
+    CHECK(wall_end - wall_start >= cfg.warmup_time_ns);
+    CHECK_U64(res.warmup_time_ns, cfg.warmup_time_ns);
+    CHECK_U64(res.min_sample_duration_ns, cfg.min_sample_duration_ns);
+    CHECK(res.warmup_passes >= 1);
+    for (unsigned s = 0; s < res.repeats; s++) {
+        CHECK(res.samples[s].elapsed_ns >= cfg.min_sample_duration_ns);
+        CHECK(res.samples[s].accesses >= res.accesses_per_sample);
+        CHECK_NEAR(res.samples[s].latency_ns,
+                   (double)res.samples[s].elapsed_ns / (double)res.samples[s].accesses, 1e-12);
+    }
+    memcat_latency_result_free(&res);
+}
+
+static void test_scheduling(void)
+{
+    memcat_latency_config cfg;
+    memcat_latency_result res;
+    char err[256] = "";
+#if defined(__APPLE__)
+    memcat_latency_config_init(&cfg);
+    cfg.size_bytes = 4 * 1024;
+    cfg.stride_bytes = 64;
+    cfg.passes = 1;
+    cfg.warmup = 0;
+    cfg.repeats = 1;
+    cfg.qos = MEMCAT_QOS_UTILITY;
+    bool ok = memcat_latency_run(&cfg, &res, err, sizeof(err));
+    CHECK_MSG(ok, "latency QoS run failed: %s", err);
+    if (ok) {
+        CHECK(res.qos_applied);
+        CHECK(res.qos == MEMCAT_QOS_UTILITY);
+        CHECK(res.cpu_actual == -1);
+        memcat_latency_result_free(&res);
+    }
+
+    int cpus[1] = { 0 };
+    cfg = (memcat_latency_config){ 0 };
+    memcat_latency_config_init(&cfg);
+    cfg.size_bytes = 4 * 1024;
+    cfg.stride_bytes = 64;
+    cfg.passes = 1;
+    cfg.warmup = 0;
+    cfg.repeats = 1;
+    cfg.affinity_cpus = cpus;
+    cfg.affinity_cpu_count = 1;
+    err[0] = '\0';
+    CHECK(!memcat_latency_validate(&cfg, err, sizeof(err)));
+    CHECK(strstr(err, "affinity") != NULL);
+#else
+    memcat_latency_config_init(&cfg);
+    cfg.size_bytes = 4 * 1024;
+    cfg.stride_bytes = 64;
+    cfg.passes = 1;
+    cfg.warmup = 0;
+    cfg.repeats = 1;
+    cfg.qos = MEMCAT_QOS_UTILITY;
+    err[0] = '\0';
+    CHECK(!memcat_latency_validate(&cfg, err, sizeof(err)));
+    CHECK(err[0] != '\0');
+#endif
+
+#if defined(__linux__)
+    memcat_latency_config_init(&cfg);
+    cfg.size_bytes = 4 * 1024;
+    cfg.stride_bytes = 64;
+    cfg.passes = 1;
+    cfg.warmup = 0;
+    cfg.repeats = 1;
+    cpu_set_t original;
+    CPU_ZERO(&original);
+    if (sched_getaffinity(0, sizeof(original), &original) == 0) {
+        int chosen = -1;
+        for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+            if (CPU_ISSET((unsigned)cpu, &original)) {
+                chosen = cpu;
+                break;
+            }
+        }
+        if (chosen >= 0) {
+            int cpus[1] = { chosen };
+            cfg.affinity_cpus = cpus;
+            cfg.affinity_cpu_count = 1;
+            bool ok = memcat_latency_run(&cfg, &res, err, sizeof(err));
+            CHECK_MSG(ok, "latency affinity run failed: %s", err);
+            if (ok) {
+                CHECK(res.affinity_requested);
+                CHECK(res.affinity_applied);
+                CHECK_U64((uint64_t)res.cpu_actual, (uint64_t)chosen);
+                memcat_latency_result_free(&res);
+            }
+        }
+    }
+#endif
+}
+
 int main(void)
 {
     RUN_TEST(test_chain_build_and_validate);
@@ -276,5 +397,7 @@ int main(void)
     RUN_TEST(test_fixed_size_run);
     RUN_TEST(test_duration_run);
     RUN_TEST(test_validation_and_defaults);
+    RUN_TEST(test_timing_refinement);
+    RUN_TEST(test_scheduling);
     return TEST_SUMMARY();
 }

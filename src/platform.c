@@ -1,5 +1,6 @@
 #include "memcat/feature.h"
 #include "memcat/platform.h"
+#include "memcat/compiler.h"
 #include "memcat/util.h"
 #include "memcat/version.h"
 
@@ -9,24 +10,73 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/utsname.h>
 #include <time.h>
-#include <unistd.h>
 
-#if defined(__linux__)
+#if !MEMCAT_OS_WINDOWS
+#include <sys/utsname.h>
+#include <unistd.h>
+#endif
+
+#if MEMCAT_OS_LINUX
 #include <sched.h>
 #endif
 
-#if defined(__APPLE__)
+#if MEMCAT_OS_FREEBSD
+#include <sched.h>
+#include <sys/cpuset.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#endif
+
+#if MEMCAT_OS_MACOS
 #include <pthread/qos.h>
 #include <sys/sysctl.h>
+#include <sys/types.h>
+#endif
+
+#if MEMCAT_OS_WINDOWS
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 /* ------------------------------------------------------------------------- */
 /* Clock                                                                     */
 /* ------------------------------------------------------------------------- */
 
-#if defined(CLOCK_MONOTONIC_RAW)
+#if MEMCAT_OS_WINDOWS
+#define MEMCAT_TIMER_NAME "QueryPerformanceCounter"
+
+const char *memcat_timer_name(void)
+{
+    return MEMCAT_TIMER_NAME;
+}
+
+uint64_t memcat_now_ns(void)
+{
+    static volatile LONG64 cached_freq = 0;
+    LARGE_INTEGER freq_li;
+    LARGE_INTEGER counter_li;
+    LONG64 freq = cached_freq;
+    if (freq == 0) {
+        QueryPerformanceFrequency(&freq_li);
+        freq = freq_li.QuadPart;
+        InterlockedCompareExchange64(&cached_freq, freq, 0);
+        freq = cached_freq;
+    }
+    QueryPerformanceCounter(&counter_li);
+    if (freq <= 0 || counter_li.QuadPart < 0) {
+        return 0;
+    }
+    uint64_t counter = (uint64_t)counter_li.QuadPart;
+    uint64_t f = (uint64_t)freq;
+    uint64_t seconds = counter / f;
+    uint64_t remainder = counter % f;
+    return seconds * MEMCAT_NS_PER_SECOND + (remainder * MEMCAT_NS_PER_SECOND) / f;
+}
+#else
+#if defined(CLOCK_MONOTONIC_RAW) && !defined(__FreeBSD__)
 #define MEMCAT_CLOCK_ID CLOCK_MONOTONIC_RAW
 #define MEMCAT_CLOCK_NAME "CLOCK_MONOTONIC_RAW"
 #else
@@ -47,19 +97,29 @@ uint64_t memcat_now_ns(void)
     }
     return (uint64_t)ts.tv_sec * MEMCAT_NS_PER_SECOND + (uint64_t)ts.tv_nsec;
 }
+#endif
 
 /* ------------------------------------------------------------------------- */
 /* Compiler / build string                                                   */
 /* ------------------------------------------------------------------------- */
+
+#if defined(_MSC_VER)
+#define MEMCAT_STRINGIFY_(x) #x
+#define MEMCAT_STRINGIFY(x) MEMCAT_STRINGIFY_(x)
+#endif
 
 static const char *compiler_string(void)
 {
 #if defined(__clang__)
 #if defined(__apple_build_version__)
     return "Apple clang " __clang_version__;
+#elif defined(_MSC_VER)
+    return "Clang " __clang_version__ " (clang-cl)";
 #else
     return "Clang " __clang_version__;
 #endif
+#elif defined(_MSC_VER)
+    return "MSVC " MEMCAT_STRINGIFY(_MSC_FULL_VER);
 #elif defined(__GNUC__)
     return "GCC " __VERSION__;
 #else
@@ -85,10 +145,10 @@ static void copy_string(char *dst, size_t dstlen, const char *src)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Small file helpers                                                        */
+/* Small file helpers (Linux sysfs/procfs)                                   */
 /* ------------------------------------------------------------------------- */
 
-#if defined(__linux__)
+#if MEMCAT_OS_LINUX
 static bool read_file_text(const char *path, char *buf, size_t buflen)
 {
     if (buflen == 0) {
@@ -103,7 +163,7 @@ static bool read_file_text(const char *path, char *buf, size_t buflen)
     buf[n] = '\0';
     return n > 0;
 }
-#endif /* __linux__ */
+#endif /* MEMCAT_OS_LINUX */
 
 /* ------------------------------------------------------------------------- */
 /* CPU affinity / QoS                                                        */
@@ -111,7 +171,7 @@ static bool read_file_text(const char *path, char *buf, size_t buflen)
 
 bool memcat_platform_supports_affinity(void)
 {
-#if defined(__linux__)
+#if MEMCAT_OS_LINUX || MEMCAT_OS_FREEBSD || MEMCAT_OS_WINDOWS
     return true;
 #else
     return false;
@@ -120,7 +180,7 @@ bool memcat_platform_supports_affinity(void)
 
 bool memcat_platform_supports_qos(void)
 {
-#if defined(__APPLE__)
+#if MEMCAT_OS_MACOS
     return true;
 #else
     return false;
@@ -132,7 +192,7 @@ int memcat_worker_apply_qos(memcat_qos_t qos, char *err, size_t errlen)
     if (qos == MEMCAT_QOS_DEFAULT) {
         return 0;
     }
-#if defined(__APPLE__)
+#if MEMCAT_OS_MACOS
     qos_class_t cls;
     switch (qos) {
     case MEMCAT_QOS_USER_INTERACTIVE: cls = QOS_CLASS_USER_INTERACTIVE; break;
@@ -163,10 +223,10 @@ int memcat_worker_apply_affinity(int cpu, int *actual_cpu, char *err, size_t err
     if (actual_cpu != NULL) {
         *actual_cpu = -1;
     }
-#if defined(__linux__)
+#if MEMCAT_OS_LINUX
     if (cpu < 0 || cpu >= CPU_SETSIZE) {
-        memcat_set_error(err, errlen, "CPU id %d is outside the supported range 0-%d",
-                         cpu, CPU_SETSIZE - 1);
+        memcat_set_error(err, errlen, "CPU id %d is outside the supported range 0-%d", cpu,
+                         CPU_SETSIZE - 1);
         return EINVAL;
     }
     cpu_set_t set;
@@ -183,20 +243,66 @@ int memcat_worker_apply_affinity(int cpu, int *actual_cpu, char *err, size_t err
         *actual_cpu = current >= 0 ? current : cpu;
     }
     return 0;
+#elif MEMCAT_OS_FREEBSD
+    if (cpu < 0 || cpu >= CPU_SETSIZE) {
+        memcat_set_error(err, errlen, "CPU id %d is outside the supported range 0-%d", cpu,
+                         CPU_SETSIZE - 1);
+        return EINVAL;
+    }
+    cpuset_t set;
+    CPU_ZERO(&set);
+    CPU_SET((unsigned)cpu, &set);
+    if (cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1, sizeof(set), &set) != 0) {
+        int saved = errno;
+        memcat_set_error(err, errlen,
+                         "cpuset_setaffinity(cpu %d) failed: %s (the cpuset must be permitted "
+                         "by the process affinity mask)",
+                         cpu, strerror(saved));
+        return saved != 0 ? saved : EINVAL;
+    }
+    if (actual_cpu != NULL) {
+        int current = sched_getcpu();
+        *actual_cpu = current >= 0 ? current : cpu;
+    }
+    return 0;
+#elif MEMCAT_OS_WINDOWS
+    if (cpu < 0 || cpu >= 64 || cpu >= (int)(sizeof(DWORD_PTR) * 8)) {
+        memcat_set_error(err, errlen,
+                         "CPU id %d is outside the supported range 0-63 (Windows processor "
+                         "groups beyond 64 logical CPUs are not pinned)",
+                         cpu);
+        return EINVAL;
+    }
+    DWORD_PTR mask = ((DWORD_PTR)1) << (unsigned)cpu;
+    if (SetThreadAffinityMask(GetCurrentThread(), mask) == 0) {
+        DWORD code = GetLastError();
+        memcat_set_error(err, errlen, "SetThreadAffinityMask(cpu %d) failed (Windows error %lu)",
+                         cpu, (unsigned long)code);
+        return (int)(code != 0 ? code : EINVAL);
+    }
+    if (actual_cpu != NULL) {
+        *actual_cpu = (int)GetCurrentProcessorNumber();
+    }
+    return 0;
 #else
     (void)cpu;
+#if MEMCAT_OS_MACOS
     memcat_set_error(err, errlen,
-                     "strict CPU affinity is not supported on this platform (macOS exposes "
-                     "no CPU pinning API; use --qos to influence P/E-core scheduling)");
+                     "strict CPU affinity is not supported on macOS (no CPU pinning API; use "
+                     "--qos to influence P/E-core scheduling)");
+#else
+    memcat_set_error(err, errlen,
+                     "strict CPU affinity is not supported on this platform");
+#endif
     return ENOTSUP;
 #endif
 }
 
 /* ------------------------------------------------------------------------- */
-/* macOS environment                                                         */
+/* BSD sysctl helpers (macOS and FreeBSD)                                    */
 /* ------------------------------------------------------------------------- */
 
-#if defined(__APPLE__)
+#if MEMCAT_OS_MACOS || MEMCAT_OS_FREEBSD
 static bool sysctl_u64(const char *name, uint64_t *out)
 {
     uint64_t value = 0;
@@ -230,10 +336,15 @@ static bool sysctl_string(const char *name, char *buf, size_t buflen)
     buf[buflen - 1] = '\0';
     return buf[0] != '\0';
 }
+#endif /* MEMCAT_OS_MACOS || MEMCAT_OS_FREEBSD */
 
+/* ------------------------------------------------------------------------- */
+/* macOS environment                                                         */
+/* ------------------------------------------------------------------------- */
+
+#if MEMCAT_OS_MACOS
 static void collect_cluster_macos(const char *prefix, uint64_t *l1d, uint64_t *l1i,
-                                  uint64_t *l2, unsigned *cores, char *name,
-                                  size_t namelen)
+                                  uint64_t *l2, unsigned *cores, char *name, size_t namelen)
 {
     char key[96];
     uint64_t value = 0;
@@ -331,13 +442,71 @@ static void collect_env_macos(memcat_env *env, const struct utsname *u)
     env->perf_cores = env->cache.perf_cores;
     env->eff_cores = env->cache.eff_cores;
 }
-#endif /* __APPLE__ */
+#endif /* MEMCAT_OS_MACOS */
+
+/* ------------------------------------------------------------------------- */
+/* FreeBSD environment                                                       */
+/* ------------------------------------------------------------------------- */
+
+#if MEMCAT_OS_FREEBSD
+static void collect_env_freebsd(memcat_env *env, const struct utsname *u)
+{
+    copy_string(env->arch, sizeof(env->arch), u->machine);
+    copy_string(env->kernel_release, sizeof(env->kernel_release), u->release);
+    snprintf(env->os, sizeof(env->os), "FreeBSD %s (%s)", u->release, u->machine);
+
+    if (!sysctl_string("hw.model", env->cpu_model, sizeof(env->cpu_model))) {
+        copy_string(env->cpu_model, sizeof(env->cpu_model), u->machine);
+    }
+
+    uint64_t value = 0;
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    env->cores_logical = online > 0 ? (unsigned)online : 0;
+    if (sysctl_u64("hw.ncpu", &value) && value > 0) {
+        env->cores_logical = (unsigned)value;
+    }
+    if (sysctl_u64("hw.physicalcpu", &value) && value > 0) {
+        env->cores_physical = (unsigned)value;
+    }
+    if (sysctl_u64("hw.pagesize", &value) && value > 0) {
+        env->page_size = value;
+    }
+    if (sysctl_u64("hw.physmem", &value) && value > 0) {
+        env->total_memory_bytes = value;
+    } else if (sysctl_u64("hw.realmem", &value) && value > 0) {
+        env->total_memory_bytes = value;
+    }
+
+    memcat_cache_info *cache = &env->cache;
+    bool any = false;
+    if (sysctl_u64("hw.l1dcachesize", &value) && value > 0) {
+        cache->l1d_bytes = value;
+        any = true;
+    }
+    if (sysctl_u64("hw.l1icachesize", &value) && value > 0) {
+        cache->l1i_bytes = value;
+        any = true;
+    }
+    if (sysctl_u64("hw.l2cachesize", &value) && value > 0) {
+        cache->l2_bytes = value;
+        any = true;
+    }
+    if (sysctl_u64("hw.l3cachesize", &value) && value > 0) {
+        cache->l3_bytes = value;
+        any = true;
+    }
+    cache->generic_available = any;
+    if (sysctl_u64("hw.cachelinesize", &value) && value > 0) {
+        cache->line_size_bytes = value;
+    }
+}
+#endif /* MEMCAT_OS_FREEBSD */
 
 /* ------------------------------------------------------------------------- */
 /* Linux environment                                                         */
 /* ------------------------------------------------------------------------- */
 
-#if defined(__linux__)
+#if MEMCAT_OS_LINUX
 typedef struct {
     uint32_t implementer;
     uint32_t part;
@@ -600,7 +769,212 @@ static void collect_env_linux(memcat_env *env, const struct utsname *u)
     collect_cache_linux(&env->cache);
     collect_cpuinfo_linux(env);
 }
-#endif /* __linux__ */
+#endif /* MEMCAT_OS_LINUX */
+
+
+/* ------------------------------------------------------------------------- */
+/* Windows environment                                                       */
+/* ------------------------------------------------------------------------- */
+
+#if MEMCAT_OS_WINDOWS
+static void trim_whitespace_inplace(char *text)
+{
+    char *start = text;
+    while (*start != '\0' && isspace((unsigned char)*start)) {
+        start++;
+    }
+    if (start != text) {
+        memmove(text, start, strlen(start) + 1);
+    }
+    size_t len = strlen(text);
+    while (len > 0 && isspace((unsigned char)text[len - 1])) {
+        text[--len] = '\0';
+    }
+}
+
+static bool windows_reg_string(HKEY root, const char *subkey, const char *value_name, char *buf,
+                               size_t buflen)
+{
+    if (buflen == 0) {
+        return false;
+    }
+    buf[0] = '\0';
+    HKEY key = NULL;
+    if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD type = 0;
+    DWORD size = (DWORD)buflen;
+    LONG rc = RegQueryValueExA(key, value_name, NULL, &type, (LPBYTE)buf, &size);
+    RegCloseKey(key);
+    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || size == 0) {
+        buf[0] = '\0';
+        return false;
+    }
+    buf[buflen - 1] = '\0';
+    trim_whitespace_inplace(buf);
+    return buf[0] != '\0';
+}
+
+static void collect_cache_windows(memcat_cache_info *cache)
+{
+    DWORD len = 0;
+    (void)GetLogicalProcessorInformationEx(RelationCache, NULL, &len);
+    if (len == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        return;
+    }
+    uint8_t *buffer = (uint8_t *)malloc(len);
+    if (buffer == NULL) {
+        return;
+    }
+    if (!GetLogicalProcessorInformationEx(RelationCache,
+                                          (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buffer,
+                                          &len)) {
+        free(buffer);
+        return;
+    }
+    bool any = false;
+    DWORD offset = 0;
+    while (offset < len) {
+        const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *info =
+            (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(const void *)(buffer + offset);
+        if (info->Size == 0) {
+            break;
+        }
+        if (info->Relationship == RelationCache) {
+            const CACHE_RELATIONSHIP *c = &info->Cache;
+            uint64_t size = (uint64_t)c->CacheSize;
+            if (c->Level == 1 && c->Type == CacheData) {
+                if (size > cache->l1d_bytes) {
+                    cache->l1d_bytes = size;
+                }
+                any = true;
+            } else if (c->Level == 1 && c->Type == CacheInstruction) {
+                if (size > cache->l1i_bytes) {
+                    cache->l1i_bytes = size;
+                }
+                any = true;
+            } else if (c->Level == 2) {
+                if (size > cache->l2_bytes) {
+                    cache->l2_bytes = size;
+                }
+                any = true;
+            } else if (c->Level >= 3) {
+                if (size > cache->l3_bytes) {
+                    cache->l3_bytes = size;
+                }
+                any = true;
+            }
+            if (cache->line_size_bytes == 0 && c->LineSize > 0) {
+                cache->line_size_bytes = c->LineSize;
+            }
+        }
+        offset += info->Size;
+    }
+    free(buffer);
+    cache->generic_available = any;
+}
+
+static unsigned count_physical_cores_windows(void)
+{
+    DWORD len = 0;
+    (void)GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
+    if (len == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        return 0;
+    }
+    uint8_t *buffer = (uint8_t *)malloc(len);
+    if (buffer == NULL) {
+        return 0;
+    }
+    unsigned count = 0;
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore,
+                                         (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buffer,
+                                         &len)) {
+        DWORD offset = 0;
+        while (offset < len) {
+            const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *info =
+                (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(const void *)(buffer + offset);
+            if (info->Size == 0) {
+                break;
+            }
+            if (info->Relationship == RelationProcessorCore) {
+                count++;
+            }
+            offset += info->Size;
+        }
+    }
+    free(buffer);
+    return count;
+}
+
+static void collect_env_windows(memcat_env *env)
+{
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    switch (si.wProcessorArchitecture) {
+    case PROCESSOR_ARCHITECTURE_AMD64: copy_string(env->arch, sizeof(env->arch), "x86_64"); break;
+    case PROCESSOR_ARCHITECTURE_ARM64: copy_string(env->arch, sizeof(env->arch), "arm64"); break;
+    case PROCESSOR_ARCHITECTURE_INTEL: copy_string(env->arch, sizeof(env->arch), "x86"); break;
+    case PROCESSOR_ARCHITECTURE_ARM: copy_string(env->arch, sizeof(env->arch), "arm"); break;
+    default: copy_string(env->arch, sizeof(env->arch), "unknown"); break;
+    }
+
+    typedef struct {
+        ULONG dwOSVersionInfoSize;
+        ULONG dwMajorVersion;
+        ULONG dwMinorVersion;
+        ULONG dwBuildNumber;
+        ULONG dwPlatformId;
+        WCHAR szCSDVersion[128];
+    } memcat_osversion_w;
+    typedef LONG(WINAPI * memcat_rtl_get_version_fn)(memcat_osversion_w *);
+    memcat_osversion_w vi;
+    memset(&vi, 0, sizeof(vi));
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    bool have_version = false;
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    if (ntdll != NULL) {
+        memcat_rtl_get_version_fn fn =
+            (memcat_rtl_get_version_fn)(void (*)(void))GetProcAddress(ntdll, "RtlGetVersion");
+        if (fn != NULL && fn(&vi) == 0) {
+            have_version = true;
+        }
+    }
+    if (have_version) {
+        snprintf(env->os, sizeof(env->os), "Windows NT %lu.%lu.%lu (%s)",
+                 (unsigned long)vi.dwMajorVersion, (unsigned long)vi.dwMinorVersion,
+                 (unsigned long)vi.dwBuildNumber, env->arch);
+        snprintf(env->kernel_release, sizeof(env->kernel_release), "%lu.%lu.%lu",
+                 (unsigned long)vi.dwMajorVersion, (unsigned long)vi.dwMinorVersion,
+                 (unsigned long)vi.dwBuildNumber);
+    } else {
+        snprintf(env->os, sizeof(env->os), "Windows (%s)", env->arch);
+    }
+
+    if (!windows_reg_string(HKEY_LOCAL_MACHINE,
+                            "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                            "ProcessorNameString", env->cpu_model, sizeof(env->cpu_model))) {
+        const char *identifier = getenv("PROCESSOR_IDENTIFIER");
+        if (identifier != NULL && identifier[0] != '\0') {
+            copy_string(env->cpu_model, sizeof(env->cpu_model), identifier);
+        } else {
+            copy_string(env->cpu_model, sizeof(env->cpu_model), env->arch);
+        }
+    }
+
+    DWORD logical = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    env->cores_logical = logical > 0 ? (unsigned)logical : 0;
+    env->cores_physical = count_physical_cores_windows();
+    env->page_size = (uint64_t)si.dwPageSize;
+    MEMORYSTATUSEX mem;
+    memset(&mem, 0, sizeof(mem));
+    mem.dwLength = sizeof(mem);
+    if (GlobalMemoryStatusEx(&mem)) {
+        env->total_memory_bytes = (uint64_t)mem.ullTotalPhys;
+    }
+    collect_cache_windows(&env->cache);
+}
+#endif /* MEMCAT_OS_WINDOWS */
 
 /* ------------------------------------------------------------------------- */
 /* Cache description                                                         */
@@ -699,18 +1073,25 @@ void memcat_env_collect(memcat_env *env)
     memset(env, 0, sizeof(*env));
     env->cache.line_size_bytes = 64;
 
+#if MEMCAT_OS_WINDOWS
+    collect_env_windows(env);
+#else
     struct utsname u;
     bool have_uname = uname(&u) == 0;
     const char *machine = have_uname ? u.machine : "unknown";
     const char *release = have_uname ? u.release : "unknown";
 
-#if defined(__APPLE__)
+#if MEMCAT_OS_MACOS
     if (have_uname) {
         collect_env_macos(env, &u);
     }
-#elif defined(__linux__)
+#elif MEMCAT_OS_LINUX
     if (have_uname) {
         collect_env_linux(env, &u);
+    }
+#elif MEMCAT_OS_FREEBSD
+    if (have_uname) {
+        collect_env_freebsd(env, &u);
     }
 #else
     copy_string(env->arch, sizeof(env->arch), machine);
@@ -726,7 +1107,7 @@ void memcat_env_collect(memcat_env *env)
         copy_string(env->kernel_release, sizeof(env->kernel_release), release);
     }
     if (env->os[0] == '\0') {
-        snprintf(env->os, sizeof(env->os), "%s %s (%s)", "Unix", release, machine);
+        snprintf(env->os, sizeof(env->os), "Unix %s (%s)", release, machine);
     }
     if (env->cpu_model[0] == '\0') {
         copy_string(env->cpu_model, sizeof(env->cpu_model), machine);
@@ -739,6 +1120,8 @@ void memcat_env_collect(memcat_env *env)
         long page_size = sysconf(_SC_PAGESIZE);
         env->page_size = page_size > 0 ? (uint64_t)page_size : 4096;
     }
+#endif /* MEMCAT_OS_WINDOWS */
+
     if (env->cache.line_size_bytes == 0) {
         env->cache.line_size_bytes = 64;
     }

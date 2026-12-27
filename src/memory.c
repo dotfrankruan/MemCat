@@ -1,10 +1,15 @@
 #include "memcat/feature.h"
 #include "memcat/memory.h"
+#include "memcat/compiler.h"
 #include "memcat/kernels.h"
 
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if MEMCAT_OS_WINDOWS
+#include <malloc.h>
+#endif
 
 bool memcat_is_power_of_two(size_t value)
 {
@@ -20,6 +25,14 @@ int memcat_aligned_alloc(size_t alignment, size_t size, void **out)
     if (size == 0) {
         size = 1; /* Always return a freeable, non-NULL pointer. */
     }
+#if MEMCAT_OS_WINDOWS
+    void *ptr = _aligned_malloc(size, alignment);
+    if (ptr == NULL) {
+        return ENOMEM;
+    }
+    *out = ptr;
+    return 0;
+#else
     void *ptr = NULL;
     int rc = posix_memalign(&ptr, alignment, size);
     if (rc != 0) {
@@ -27,11 +40,16 @@ int memcat_aligned_alloc(size_t alignment, size_t size, void **out)
     }
     *out = ptr;
     return 0;
+#endif
 }
 
 void memcat_aligned_free(void *ptr)
 {
+#if MEMCAT_OS_WINDOWS
+    _aligned_free(ptr);
+#else
     free(ptr);
+#endif
 }
 
 void memcat_init_buffer(void *ptr, size_t size, uint64_t seed)

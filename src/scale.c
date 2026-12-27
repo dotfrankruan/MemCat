@@ -15,6 +15,7 @@ void memcat_scale_config_init(memcat_scale_config *cfg)
     cfg->size_bytes = 64ULL * 1024ULL * 1024ULL;
     cfg->warmup = 1;
     cfg->repeats = 1;
+    cfg->warmup_time_ns = 0;
     cfg->duration_seconds = 1.0;
     cfg->alignment = 64;
     cfg->inner_iterations = 1;
@@ -38,6 +39,7 @@ static void scale_bench_config_from(const memcat_scale_config *cfg, unsigned thr
     bc->threads = threads;
     bc->warmup = cfg->warmup;
     bc->repeats = cfg->repeats;
+    bc->warmup_time_ns = cfg->warmup_time_ns;
     bc->duration_seconds = cfg->duration_seconds;
     bc->alignment = cfg->alignment;
     bc->placement = cfg->placement;
@@ -134,6 +136,7 @@ bool memcat_scale_run(const memcat_scale_config *cfg, memcat_scale_result *resul
     result->size_bytes = cfg->size_bytes;
     result->warmup = cfg->warmup;
     result->repeats = cfg->repeats;
+    result->warmup_time_ns = cfg->warmup_time_ns;
     result->duration_seconds = cfg->duration_seconds;
     result->alignment = cfg->alignment;
     result->inner_iterations = cfg->inner_iterations;

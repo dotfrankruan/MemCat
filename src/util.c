@@ -11,6 +11,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+static char *memcat_strdup_local(const char *text)
+{
+    size_t len = strlen(text) + 1;
+    char *copy = (char *)malloc(len);
+    if (copy != NULL) {
+        memcpy(copy, text, len);
+    }
+    return copy;
+}
+
 void memcat_set_error(char *err, size_t errlen, const char *fmt, ...)
 {
     if (err == NULL || errlen == 0) {
@@ -57,6 +67,14 @@ const char *memcat_kernel_name(memcat_kernel_t kernel)
     case MEMCAT_KERNEL_NEON: return "neon";
     case MEMCAT_KERNEL_SCALAR: return "scalar";
     case MEMCAT_KERNEL_ASM: return "asm";
+    case MEMCAT_KERNEL_SVE: return "sve";
+    case MEMCAT_KERNEL_SVE2: return "sve2";
+    case MEMCAT_KERNEL_SSE2: return "sse2";
+    case MEMCAT_KERNEL_AVX2: return "avx2";
+    case MEMCAT_KERNEL_AVX512: return "avx512";
+    case MEMCAT_KERNEL_RVV: return "rvv";
+    case MEMCAT_KERNEL_VSX: return "vsx";
+    case MEMCAT_KERNEL_COUNT: break;
     }
     return "unknown";
 }
@@ -71,6 +89,22 @@ bool memcat_kernel_parse(const char *text, memcat_kernel_t *out)
         *out = MEMCAT_KERNEL_SCALAR;
     } else if (memcat_str_ieq(text, "asm") || memcat_str_ieq(text, "assembly")) {
         *out = MEMCAT_KERNEL_ASM;
+    } else if (memcat_str_ieq(text, "sve")) {
+        *out = MEMCAT_KERNEL_SVE;
+    } else if (memcat_str_ieq(text, "sve2")) {
+        *out = MEMCAT_KERNEL_SVE2;
+    } else if (memcat_str_ieq(text, "sse2")) {
+        *out = MEMCAT_KERNEL_SSE2;
+    } else if (memcat_str_ieq(text, "avx2")) {
+        *out = MEMCAT_KERNEL_AVX2;
+    } else if (memcat_str_ieq(text, "avx512") || memcat_str_ieq(text, "avx-512") ||
+               memcat_str_ieq(text, "avx512f") || memcat_str_ieq(text, "avx-512f")) {
+        *out = MEMCAT_KERNEL_AVX512;
+    } else if (memcat_str_ieq(text, "rvv") || memcat_str_ieq(text, "rvv1.0") ||
+               memcat_str_ieq(text, "riscv-v")) {
+        *out = MEMCAT_KERNEL_RVV;
+    } else if (memcat_str_ieq(text, "vsx") || memcat_str_ieq(text, "power-vsx")) {
+        *out = MEMCAT_KERNEL_VSX;
     } else {
         return false;
     }
@@ -343,7 +377,7 @@ bool memcat_parse_size(const char *text, uint64_t *out, char *err, size_t errlen
 
     long double bytes = mantissa * multiplier;
     /* uint64_t holds [0, 2^64 - 1]; any value >= 2^64 is out of range. */
-    long double limit = ldexpl(1.0L, 64);
+    long double limit = (long double)ldexp(1.0, 64);
     if (!isfinite(bytes) || bytes < 0.0L || bytes >= limit) {
         memcat_set_error(err, errlen, "size '%s' is out of range", text);
         return false;
@@ -394,7 +428,7 @@ bool memcat_parse_thread_list(const char *text, unsigned **out, size_t *count,
         memcat_set_error(err, errlen, "empty thread list (expected e.g. 1,2,4,8)");
         return false;
     }
-    char *copy = strdup(text);
+    char *copy = memcat_strdup_local(text);
     if (copy == NULL) {
         memcat_set_error(err, errlen, "out of memory while parsing thread list");
         return false;
@@ -446,7 +480,7 @@ bool memcat_parse_affinity_list(const char *text, int **out, size_t *count,
         memcat_set_error(err, errlen, "empty CPU list (expected e.g. 0-3,6)");
         return false;
     }
-    char *copy = strdup(text);
+    char *copy = memcat_strdup_local(text);
     if (copy == NULL) {
         memcat_set_error(err, errlen, "out of memory while parsing CPU list");
         return false;

@@ -198,8 +198,27 @@ static void test_enum_parsing(void)
     CHECK(memcat_kernel_parse("NEON", &kernel) && kernel == MEMCAT_KERNEL_NEON);
     CHECK(memcat_kernel_parse("scalar", &kernel) && kernel == MEMCAT_KERNEL_SCALAR);
     CHECK(memcat_kernel_parse("asm", &kernel) && kernel == MEMCAT_KERNEL_ASM);
+    CHECK(memcat_kernel_parse("assembly", &kernel) && kernel == MEMCAT_KERNEL_ASM);
+    CHECK(memcat_kernel_parse("sve", &kernel) && kernel == MEMCAT_KERNEL_SVE);
+    CHECK(memcat_kernel_parse("sve2", &kernel) && kernel == MEMCAT_KERNEL_SVE2);
+    CHECK(memcat_kernel_parse("sse2", &kernel) && kernel == MEMCAT_KERNEL_SSE2);
+    CHECK(memcat_kernel_parse("avx2", &kernel) && kernel == MEMCAT_KERNEL_AVX2);
+    CHECK(memcat_kernel_parse("avx512", &kernel) && kernel == MEMCAT_KERNEL_AVX512);
+    CHECK(memcat_kernel_parse("avx-512", &kernel) && kernel == MEMCAT_KERNEL_AVX512);
+    CHECK(memcat_kernel_parse("avx512f", &kernel) && kernel == MEMCAT_KERNEL_AVX512);
+    CHECK(memcat_kernel_parse("rvv", &kernel) && kernel == MEMCAT_KERNEL_RVV);
+    CHECK(memcat_kernel_parse("rvv1.0", &kernel) && kernel == MEMCAT_KERNEL_RVV);
+    CHECK(memcat_kernel_parse("vsx", &kernel) && kernel == MEMCAT_KERNEL_VSX);
     CHECK(!memcat_kernel_parse("avx", &kernel));
+    CHECK(!memcat_kernel_parse("sve3", &kernel));
     CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_NEON), "neon") == 0);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_SSE2), "sse2") == 0);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_AVX2), "avx2") == 0);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_AVX512), "avx512") == 0);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_SVE), "sve") == 0);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_SVE2), "sve2") == 0);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_RVV), "rvv") == 0);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_VSX), "vsx") == 0);
 
     memcat_qos_t qos = MEMCAT_QOS_DEFAULT;
     CHECK(memcat_qos_parse("user-interactive", &qos) && qos == MEMCAT_QOS_USER_INTERACTIVE);

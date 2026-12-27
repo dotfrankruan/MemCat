@@ -2,6 +2,7 @@
 
 #include "memcat/kernels.h"
 #include "memcat/memory.h"
+#include "memcat/version.h"
 
 static const size_t TEST_SIZES[] = {
     0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 96, 127,
@@ -34,7 +35,7 @@ static uint8_t write_block_byte(uint64_t seed, size_t index)
 }
 
 typedef struct {
-    const char *name;
+    char name[32];
     memcat_read_fn read;
     memcat_write_fn write;
     memcat_copy_fn copy;
@@ -43,25 +44,25 @@ typedef struct {
 static size_t collect_kernels(kernel_entry *out, size_t max)
 {
     size_t count = 0;
-    if (count < max) {
-        out[count++] = (kernel_entry){
-            "scalar", memcat_read_scalar, memcat_write_scalar, memcat_copy_scalar,
-        };
+    size_t status_count = memcat_kernel_status_count();
+    for (size_t i = 0; i < status_count && count < max; i++) {
+        memcat_kernel_status st;
+        memcat_kernel_status_get(i, &st);
+        if (!st.available) {
+            continue;
+        }
+        memcat_kernel_ops ops;
+        char err[256] = "";
+        if (!memcat_kernels_select(st.id, &ops, err, sizeof(err))) {
+            CHECK_MSG(false, "available backend %s failed selection: %s", st.name, err);
+            continue;
+        }
+        snprintf(out[count].name, sizeof(out[count].name), "%s", ops.name);
+        out[count].read = ops.read;
+        out[count].write = ops.write;
+        out[count].copy = ops.copy;
+        count++;
     }
-#if MEMCAT_HAVE_NEON
-    if (count < max) {
-        out[count++] = (kernel_entry){
-            "neon", memcat_read_neon, memcat_write_neon, memcat_copy_neon,
-        };
-    }
-#endif
-#if MEMCAT_HAVE_ASM
-    if (count < max) {
-        out[count++] = (kernel_entry){
-            "asm", memcat_read_asm, memcat_write_asm, memcat_copy_asm,
-        };
-    }
-#endif
     return count;
 }
 
@@ -157,43 +158,101 @@ static void test_copy(const kernel_entry *k, const uint8_t *src, uint8_t *dst,
     }
 }
 
+static bool expected_compiled(memcat_kernel_t id)
+{
+    switch (id) {
+    case MEMCAT_KERNEL_SCALAR: return true;
+    case MEMCAT_KERNEL_NEON: return MEMCAT_HAVE_NEON != 0;
+    case MEMCAT_KERNEL_ASM: return MEMCAT_HAVE_ASM != 0;
+    case MEMCAT_KERNEL_SVE: return MEMCAT_HAVE_SVE != 0;
+    case MEMCAT_KERNEL_SVE2: return MEMCAT_HAVE_SVE2 != 0;
+    case MEMCAT_KERNEL_SSE2: return MEMCAT_HAVE_SSE2 != 0;
+    case MEMCAT_KERNEL_AVX2: return MEMCAT_HAVE_AVX2 != 0;
+    case MEMCAT_KERNEL_AVX512: return MEMCAT_HAVE_AVX512 != 0;
+    case MEMCAT_KERNEL_RVV: return MEMCAT_HAVE_RVV != 0;
+    case MEMCAT_KERNEL_VSX: return MEMCAT_HAVE_VSX != 0;
+    default: return false;
+    }
+}
+
 static void test_selection(void)
 {
     char err[256] = "";
     memcat_kernel_ops ops;
     CHECK(memcat_kernels_select(MEMCAT_KERNEL_AUTO, &ops, err, sizeof(err)));
     CHECK(ops.read != NULL && ops.write != NULL && ops.copy != NULL);
-#if MEMCAT_HAVE_NEON
-    CHECK(strcmp(ops.name, "neon") == 0);
-#else
-    CHECK(strcmp(ops.name, "scalar") == 0);
-#endif
-    CHECK(memcat_kernels_select(MEMCAT_KERNEL_SCALAR, &ops, err, sizeof(err)));
-    CHECK(strcmp(ops.name, "scalar") == 0);
+    CHECK(strcmp(ops.name, memcat_kernel_default_name()) == 0);
     CHECK(memcat_kernel_is_available(MEMCAT_KERNEL_SCALAR));
     CHECK(memcat_kernel_is_available(MEMCAT_KERNEL_AUTO));
 
-#if MEMCAT_HAVE_NEON
-    CHECK(memcat_kernels_select(MEMCAT_KERNEL_NEON, &ops, err, sizeof(err)));
-    CHECK(strcmp(ops.name, "neon") == 0);
-#else
+    size_t count = memcat_kernel_status_count();
+    CHECK(count >= 10);
+    size_t available = 0;
+    for (size_t i = 0; i < count; i++) {
+        memcat_kernel_status st;
+        memcat_kernel_status_get(i, &st);
+        CHECK(st.name != NULL && st.arch != NULL && st.isa != NULL && st.description != NULL);
+        CHECK(st.compiled == expected_compiled(st.id));
+        CHECK(st.available == (st.compiled && st.runtime_supported));
+        if (!st.compiled) {
+            CHECK(st.reason[0] != '\0');
+        }
+        if (st.compiled && !st.runtime_supported) {
+            CHECK(st.reason[0] != '\0');
+            CHECK(strstr(st.reason, "not supported") != NULL);
+        }
+        if (st.available) {
+            available++;
+            CHECK(st.reason[0] == '\0');
+            CHECK(memcat_kernel_is_available(st.id));
+            err[0] = '\0';
+            CHECK(memcat_kernels_select(st.id, &ops, err, sizeof(err)));
+            CHECK(strcmp(ops.name, st.name) == 0);
+            if (st.id == MEMCAT_KERNEL_SVE || st.id == MEMCAT_KERNEL_SVE2) {
+                CHECK(st.vector_length_bytes >= 16 && (st.vector_length_bytes % 16) == 0);
+            }
+            if (st.id == MEMCAT_KERNEL_RVV) {
+                CHECK(st.vector_length_bytes >= 8);
+                CHECK((st.vector_length_bytes & (st.vector_length_bytes - 1)) == 0);
+            }
+        } else {
+            CHECK(!memcat_kernel_is_available(st.id));
+            err[0] = '\0';
+            CHECK(!memcat_kernels_select(st.id, &ops, err, sizeof(err)));
+            CHECK(err[0] != '\0');
+        }
+    }
+    CHECK(available >= 1);
+
+    /* Cross-architecture requests must be rejected with a helpful reason. */
+#if MEMCAT_ARCH_IS_AARCH64
+    err[0] = '\0';
+    CHECK(!memcat_kernels_select(MEMCAT_KERNEL_AVX2, &ops, err, sizeof(err)));
+    CHECK(strstr(err, "requires x86_64") != NULL);
+    err[0] = '\0';
+    CHECK(!memcat_kernels_select(MEMCAT_KERNEL_RVV, &ops, err, sizeof(err)));
+    CHECK(strstr(err, "requires riscv64") != NULL);
+#elif MEMCAT_ARCH_IS_X86_64
     err[0] = '\0';
     CHECK(!memcat_kernels_select(MEMCAT_KERNEL_NEON, &ops, err, sizeof(err)));
-    CHECK(err[0] != '\0');
+    CHECK(strstr(err, "requires aarch64") != NULL);
+    err[0] = '\0';
+    CHECK(!memcat_kernels_select(MEMCAT_KERNEL_VSX, &ops, err, sizeof(err)));
+    CHECK(strstr(err, "requires ppc64le") != NULL);
 #endif
-#if MEMCAT_HAVE_ASM
-    CHECK(memcat_kernels_select(MEMCAT_KERNEL_ASM, &ops, err, sizeof(err)));
-    CHECK(strcmp(ops.name, "asm") == 0);
-#else
+
+#if !MEMCAT_HAVE_ASM
+#if defined(__aarch64__)
     err[0] = '\0';
     CHECK(!memcat_kernels_select(MEMCAT_KERNEL_ASM, &ops, err, sizeof(err)));
-    CHECK(err[0] != '\0');
+    CHECK(strstr(err, "MEMCAT_ENABLE_ASM=ON") != NULL);
+#endif
 #endif
 }
 
 static void test_backends_agree(const uint8_t *src, size_t cap)
 {
-#if MEMCAT_HAVE_NEON && MEMCAT_HAVE_ASM
+    size_t status_count = memcat_kernel_status_count();
     for (size_t si = 0; si < sizeof(TEST_SIZES) / sizeof(TEST_SIZES[0]); si++) {
         size_t size = TEST_SIZES[si];
         for (size_t oi = 0; oi < sizeof(TEST_OFFSETS) / sizeof(TEST_OFFSETS[0]); oi++) {
@@ -201,15 +260,25 @@ static void test_backends_agree(const uint8_t *src, size_t cap)
             if (offset + size > cap) {
                 continue;
             }
-            uint64_t a = memcat_read_neon(src + offset, size);
-            uint64_t b = memcat_read_asm(src + offset, size);
-            CHECK_MSG(a == b, "neon/asm read disagreement size=%zu offset=%zu", size, offset);
+            uint64_t reference = memcat_read_scalar(src + offset, size);
+            CHECK(reference == ref_read_words(src + offset, size));
+            for (size_t i = 0; i < status_count; i++) {
+                memcat_kernel_status st;
+                memcat_kernel_status_get(i, &st);
+                if (!st.available) {
+                    continue;
+                }
+                memcat_kernel_ops ops;
+                char err[256] = "";
+                if (memcat_kernels_select(st.id, &ops, err, sizeof(err))) {
+                    uint64_t got = ops.read(src + offset, size);
+                    CHECK_MSG(got == reference, "%s read sink differs from scalar "
+                              "(size=%zu offset=%zu): %016" PRIx64 " vs %016" PRIx64,
+                              st.name, size, offset, got, reference);
+                }
+            }
         }
     }
-#else
-    (void)src;
-    (void)cap;
-#endif
 }
 
 int main(void)
@@ -222,8 +291,8 @@ int main(void)
     rc = memcat_aligned_alloc(64, cap, (void **)&dst);
     CHECK(rc == 0 && dst != NULL);
     if (src == NULL || dst == NULL) {
-        free(src);
-        free(dst);
+        memcat_aligned_free(src);
+        memcat_aligned_free(dst);
         return TEST_SUMMARY();
     }
     CHECK(((uintptr_t)src % 64u) == 0);
@@ -231,8 +300,8 @@ int main(void)
     fill_random(src, cap, 0xC0FFEEULL);
     memset(dst, 0, cap);
 
-    kernel_entry kernels[3];
-    size_t kernel_count = collect_kernels(kernels, 3);
+    kernel_entry kernels[12];
+    size_t kernel_count = collect_kernels(kernels, 12);
     CHECK(kernel_count >= 1);
     for (size_t k = 0; k < kernel_count; k++) {
         test_read(&kernels[k], src, cap);
@@ -242,7 +311,7 @@ int main(void)
     test_backends_agree(src, cap);
     test_selection();
 
-    free(src);
-    free(dst);
+    memcat_aligned_free(src);
+    memcat_aligned_free(dst);
     return TEST_SUMMARY();
 }

@@ -402,6 +402,56 @@ static void test_affinity_run(void)
 #endif
 }
 
+static void test_warmup_and_sample_floor(void)
+{
+    memcat_bench_config cfg;
+    memcat_bench_config_init(&cfg);
+    cfg.mode = MEMCAT_BENCH_READ;
+    cfg.size_bytes = 64 * 1024;
+    cfg.threads = 2;
+    cfg.warmup = 0;
+    cfg.warmup_time_ns = 20ULL * 1000ULL * 1000ULL; /* 20 ms */
+    cfg.min_sample_duration_ns = 2ULL * 1000ULL * 1000ULL; /* 2 ms */
+    cfg.repeats = 2;
+    cfg.kernel = MEMCAT_KERNEL_SCALAR;
+
+    const uint64_t wall_start = memcat_now_ns();
+    memcat_bench_result res;
+    char err[256] = "";
+    bool ok = memcat_bench_run(&cfg, &res, err, sizeof(err));
+    const uint64_t wall_end = memcat_now_ns();
+    CHECK_MSG(ok, "warmup/sample-floor bench failed: %s", err);
+    if (!ok) {
+        return;
+    }
+    CHECK(wall_end - wall_start >= cfg.warmup_time_ns);
+    CHECK_U64(res.warmup_time_ns, cfg.warmup_time_ns);
+    CHECK_U64(res.min_sample_duration_ns, cfg.min_sample_duration_ns);
+    for (unsigned s = 0; s < res.repeats; s++) {
+        for (unsigned i = 0; i < res.threads; i++) {
+            const memcat_worker_sample *ws = &res.samples[s].workers[i];
+            CHECK(ws->elapsed_ns >= cfg.min_sample_duration_ns);
+            CHECK(ws->bytes >= cfg.size_bytes);
+            CHECK((ws->bytes % cfg.size_bytes) == 0);
+        }
+        CHECK(res.samples[s].total_bytes >= cfg.size_bytes * res.threads);
+        double expected = (double)res.samples[s].total_bytes /
+                          (double)res.samples[s].wall_elapsed_ns;
+        CHECK_NEAR(res.samples[s].aggregate_gbps, expected, 1e-9);
+    }
+    for (unsigned i = 0; i < res.threads; i++) {
+        const memcat_thread_result *tr = &res.per_thread[i];
+        CHECK(tr->elapsed_ms_median >= 2.0 - 1e-9);
+        CHECK(tr->elapsed_ms_mean >= 2.0 - 1e-9);
+        CHECK_NEAR(tr->elapsed_ms_mean,
+                   (double)res.samples[0].workers[i].elapsed_ns / 1e6 * 0.5 +
+                       (double)res.samples[1].workers[i].elapsed_ns / 1e6 * 0.5,
+                   1e-9);
+        CHECK(tr->gbps.count == 2);
+    }
+    memcat_bench_result_free(&res);
+}
+
 int main(void)
 {
     RUN_TEST(test_fixed_size);
@@ -412,5 +462,6 @@ int main(void)
     RUN_TEST(test_validation);
     RUN_TEST(test_qos_run);
     RUN_TEST(test_affinity_run);
+    RUN_TEST(test_warmup_and_sample_floor);
     return TEST_SUMMARY();
 }

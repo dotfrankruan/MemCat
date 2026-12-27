@@ -15,6 +15,7 @@ typedef struct {
     uint64_t size_bytes; /* per-thread working set */
     unsigned warmup;
     unsigned repeats;
+    uint64_t warmup_time_ns;
     double duration_seconds;
     uint64_t alignment;
     uint64_t inner_iterations; /* fixed-size mode passes per sample */
@@ -46,6 +47,7 @@ typedef struct {
     uint64_t size_bytes;
     unsigned warmup;
     unsigned repeats;
+    uint64_t warmup_time_ns;
     double duration_seconds;
     uint64_t alignment;
     uint64_t inner_iterations;
