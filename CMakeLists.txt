@@ -154,4 +154,11 @@ if(MEMCAT_BUILD_TESTS AND BUILD_TESTING)
     memcat_add_test(test_latency tests/test_latency.c)
     memcat_add_test(test_sweep tests/test_sweep.c)
     memcat_add_test(test_scale tests/test_scale.c)
+    memcat_add_test(test_output tests/test_output.c)
+
+    add_test(NAME cli_tests
+             COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh
+                     $<TARGET_FILE:memcat>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_exports.py)
+    set_tests_properties(cli_tests PROPERTIES TIMEOUT 180)
 endif()

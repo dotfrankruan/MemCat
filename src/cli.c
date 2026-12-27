@@ -803,7 +803,8 @@ static void run_sweep_command(const cli_options *opts, cli_options *mutable_opts
 static void run_scale_command(const cli_options *opts, cli_options *mutable_opts,
                               const memcat_env *env, cli_outputs *out)
 {
-    if (has_sweep_only_options(opts) || has_latency_only_options(opts)) {
+    if (opts->factor_set || opts->min_set || opts->max_set || opts->bw_drop_set ||
+        opts->lat_jump_set || has_latency_only_options(opts)) {
         usage_die("sweep and latency options (--min/--max/--factor/--stride/--passes/--seed/...) "
                   "are not valid for 'scale'");
     }
