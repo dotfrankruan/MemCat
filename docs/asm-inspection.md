@@ -40,9 +40,9 @@ the linked executable and checks:
 | `scalar` | all | At least 8 scalar loads/XORs (read), stores (write), loads+stores (copy); **zero** vector registers/instructions anywhere in each function; no memory-library calls. |
 | `neon`, `asm` | AArch64 | At least 8 `q` load registers (read), `q` store registers (write), or both (copy); at least 8 `eor.16b` for read; **no** `eor3`/`bcax`/`xar` (optional SHA3/SVE2 ternary instructions). No calls. |
 | `sve`, `sve2` | AArch64 | SVE `z`-register loads/stores (`ldr z`/`ld1*`) and XORs (`eor z.*`); SVE2 read must contain at least one `bcax`/`eor3`; **SVE1 must contain none**. No calls. |
-| `sse2` | x86-64 | `xmm` only (no `ymm`/`zmm`), at least 8 vector memory operations (16 for copy), at least 8 `pxor` for read. No calls. |
-| `avx2` | x86-64 | `ymm` (no `zmm`), at least 8 vector memory operations (16 for copy), at least 8 `vpxor` for read. No calls. |
-| `avx512` | x86-64 | `zmm`, at least 8 vector memory operations (16 for copy), at least 8 `vpxor*` for read. No calls. |
+| `sse2` | x86-64 | `xmm` only (no `ymm`/`zmm`, **no VEX/EVEX instructions**), at least 8 vector memory operations (16 for copy), at least 8 `pxor`/`xorps`/`xorpd` for read. No calls. |
+| `avx2` | x86-64 | `ymm` (no `zmm`), at least 8 vector memory operations (16 for copy), at least 8 `vpxor`/`vxorps`/`vxorpd` for read. No calls. |
+| `avx512` | x86-64 | `zmm`, at least 8 vector memory operations (16 for copy), at least 8 `vpxor*`/`vxorps`/`vxorpd` for read. No calls. |
 | `rvv` | RISC-V | `vsetvli`, at least 8 `vle*.v` (read/copy), 8 `vse*.v` (write/copy), 8 `vxor.vv` (read). No calls. |
 | `vsx` | POWER | `lxvd2x`/`lxv` loads, `stxvd2x`/`stxv` stores, `xxlxor` (read). No calls. |
 
@@ -78,9 +78,9 @@ Other inspected builds (all pass, tool shown in final line):
 
 | Build | Backends verified | Representative counts |
 | --- | --- | --- |
-| macOS x86-64 Rosetta, Apple clang 21 | scalar, sse2, avx2, avx512 | sse2 read `xmm=69 vector-mem=17 pxor=45`; avx2 read `ymm-reg-lines=27 vector-mem=17 vpxor=24`; avx512 read `zmm-reg-lines=26 vector-mem=17 vpxor=11`; scalar `vector-register lines=0` |
+| macOS x86-64 Rosetta, Apple clang 21 | scalar, sse2, avx2, avx512 | sse2 read `xmm=74 vector-mem=18 xor=46 vex=0`; avx2 read `ymm-reg-lines=27 vector-mem=17 xor=24`; avx512 read `zmm-reg-lines=26 vector-mem=17 xor=11`; scalar `vector-register lines=0` |
 | Linux aarch64 GCC 13.3 | neon, asm, sve, sve2, scalar | neon read `loads=15 xor=23 sha3-ternary=0`; sve read `loads=12 xor=19 bcax/eor3=0`; sve2 read `loads=12 xor=15 bcax/eor3=2` |
-| Linux x86-64 GCC 13.3 | scalar, sse2, avx2, avx512 | sse2 read `xmm=52 vector-mem=15 pxor=24`; avx2 read `ymm-reg-lines=33 vector-mem=15 vpxor=22`; avx512 read `zmm-reg-lines=37 vector-mem=15 vpxor=18` |
+| Linux x86-64 GCC 13.3 | scalar, sse2, avx2, avx512 | sse2 read `xmm=52 vector-mem=15 xor=24`; avx2 read `ymm-reg-lines=33 vector-mem=15 xor=22`; avx512 read `zmm-reg-lines=37 vector-mem=15 xor=18` |
 | Linux riscv64 GCC 13.3 | scalar, rvv | rvv read `vsetvli=1 vle=9 vse=0 vxor=16`; write `vsetvli=1 vse=9`; copy `vsetvli=1 vle=9 vse=9`; scalar `vector-insns=0` |
 | Linux ppc64le GCC 13.3 | scalar, vsx | vsx read `loads=15 xxlxor=22`; write `stores=22`; copy `loads=22 stores=22`; scalar `vsx/vector-insns=0` |
 

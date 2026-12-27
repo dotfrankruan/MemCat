@@ -850,7 +850,7 @@ void memcat_print_bench_table(FILE *f, const memcat_bench_result *r, const memca
             r->aggregate_gibps.max);
     fprintf(f, "  %-16s %14.2f %14.2f\n", "Std deviation", r->aggregate_gbps.stddev,
             r->aggregate_gibps.stddev);
-    fprintf(f, "  %-16s %14zu\n", "Samples", r->aggregate_gbps.count);
+    fprintf(f, "  %-16s %14" PRIu64 "\n", "Samples", (uint64_t)r->aggregate_gbps.count);
     fprintf(f, "  %-16s %14.3f ms per timed sample (median wall time)\n", "Wall time",
             r->wall_elapsed_ms.median);
     fprintf(f, "  %-16s %14.3f ms per timed sample (mean wall time)\n", "Wall time (mean)",
@@ -1135,7 +1135,7 @@ void memcat_print_latency_table(FILE *f, const memcat_latency_result *r, const m
     fprintf(f, "  %-18s %16.2f\n", "Minimum", r->latency_ns.min);
     fprintf(f, "  %-18s %16.2f\n", "Maximum", r->latency_ns.max);
     fprintf(f, "  %-18s %16.2f\n", "Std deviation", r->latency_ns.stddev);
-    fprintf(f, "  %-18s %16zu\n", "Samples", r->latency_ns.count);
+    fprintf(f, "  %-18s %16" PRIu64 "\n", "Samples", (uint64_t)r->latency_ns.count);
     fprintf(f, "  %-18s %16.3f M accesses/s (from median latency)\n", "Median rate",
             r->median_accesses_per_second / 1e6);
 

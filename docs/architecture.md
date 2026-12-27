@@ -81,10 +81,13 @@ Key points:
   `CMAKE_OSX_ARCHITECTURES` cross builds) and runs `check_c_source_compiles`
   with each candidate flag set. Only when a probe succeeds is the backend's
   source file added with those `COMPILE_OPTIONS`; all other files and the CLI
-  never receive optional ISA flags. Under Apple Clang, AArch64 NEON/SVE/SVE2
-  sources are compiled with `-mcpu=generic` plus the requested `-march=...` so
-  baseline NEON and SVE1 never pick up host-specific optional extensions such
-  as SHA3 `EOR3` (see [asm-inspection.md](asm-inspection.md)).
+  never receive optional ISA flags. On x86-64 GCC/Clang builds every
+  translation unit is explicitly compiled with `-march=x86-64` (plain SSE2
+  baseline) so distro toolchains defaulting to x86-64-v3 or newer cannot leak
+  optional instructions into baseline code. Under Apple Clang, AArch64
+  NEON/SVE/SVE2 sources are compiled with `-mcpu=generic` plus the requested
+  `-march=...` so baseline NEON and SVE1 never pick up host-specific optional
+  extensions such as SHA3 `EOR3` (see [asm-inspection.md](asm-inspection.md)).
 * `MEMCAT_HAVE_<BACKEND>` (0/1) compile definitions tell `kernels.c` which
   backends are compiled and let disabled backend files compile to empty
   translation units.

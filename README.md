@@ -33,9 +33,11 @@ Current release: **1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
   checked before AVX2/AVX-512 is allowed. Explicit requests for unavailable
   backends are rejected with a helpful reason and are never executed.
 * **Per-file ISA flags:** optional-ISA backends are the only translation units
-  compiled with flags such as `-mavx2`, `-mavx512f`, `-march=...sve` or
-  `-march=rv64gcv`. The executable and all other sources are compiled without
-  optional ISA flags.
+  compiled with flags such as `-msse2`, `-mavx2`, `-mavx512f`, `-march=...sve`
+  or `-march=rv64gcv`. The executable and all other sources are compiled for
+  the baseline architecture (on x86-64, `-march=x86-64` is passed explicitly so
+  distro compilers that default to x86-64-v3 cannot leak optional instructions
+  into the baseline binary).
 * **`memcat info`** reports every backend's compiled, runtime-supported and
   available state, runtime vector length (SVE/RVV), reasons for unavailability
   and the AUTO default.
@@ -106,7 +108,7 @@ Options:
 | `MEMCAT_ENABLE_VSX` | `ON` | Probe and build the POWER VSX backend when the toolchain supports it. |
 | `MEMCAT_BUILD_TESTS` | `ON` | Build unit and CLI tests. |
 | `MEMCAT_WARNINGS_AS_ERRORS` | `OFF` | Add `-Werror` (GCC/Clang) or `/WX` (MSVC). CI enables this. |
-| `MEMCAT_NATIVE_ARCH` | `OFF` | Add `-mcpu=native`/`-march=native` for local tuning builds (never used for cross builds). |
+| `MEMCAT_NATIVE_ARCH` | `OFF` | Add `-mtune=native` (when supported) for local scheduling tuning; never enables optional ISA extensions for the whole executable, so per-backend ISA isolation is preserved. |
 | `MEMCAT_COMPILE_ONLY` | `OFF` | Build only the `memcat_core` static library (no executable/tests) for compile-only cross validation with sysroots. |
 
 Each backend is probed with `check_c_source_compiles` using its own flag set.

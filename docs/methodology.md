@@ -75,9 +75,10 @@ Design notes:
   is handled by the code's scalar pattern fallback (tested at VLEN 128–1024
   bits under QEMU; QEMU rejects VLEN=64).
 * **Compiler flags are per backend.** Only `kernels_<isa>.c` is compiled with
-  its ISA flag (`-mavx2`, `-mavx512f`, `-march=...sve`, … or MSVC
-  `/arch:...`). The executable and other translation units are never compiled
-  with optional ISA flags. CMake runs a compile test per ISA and disables a
+  its ISA flag (`-msse2`, `-mavx2`, `-mavx512f`, `-march=...sve`, … or MSVC
+  `/arch:...`). The executable and other translation units are explicitly
+  compiled for the baseline ISA (`-march=x86-64` on x86-64) and never receive
+  optional ISA flags. CMake runs a compile test per ISA and disables a
   backend cleanly if the toolchain cannot build it.
 
 ## 3. Runtime dispatch

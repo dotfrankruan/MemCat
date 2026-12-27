@@ -87,8 +87,9 @@ static void test_read(const kernel_entry *k, const uint8_t *src, size_t src_cap)
             const uint8_t *p = src + offset;
             uint64_t got = k->read(p, size);
             uint64_t expected = ref_read_words(p, size);
-            CHECK_MSG(got == expected, "%s read size=%zu offset=%zu got=%016" PRIx64
-                      " expected=%016" PRIx64, k->name, size, offset, got, expected);
+            CHECK_MSG(got == expected, "%s read size=%" PRIu64 " offset=%" PRIu64
+                      " got=%016" PRIx64 " expected=%016" PRIx64, k->name,
+                      (uint64_t)size, (uint64_t)offset, got, expected);
         }
     }
 }
@@ -114,9 +115,10 @@ static void test_write(const kernel_entry *k, uint8_t *buf, size_t cap)
                 }
                 if (buf[i] != expected) {
                     ok = false;
-                    CHECK_MSG(false, "%s write size=%zu offset=%zu seed=%016" PRIx64
-                              " mismatch at %zu: got=%02x expected=%02x", k->name, size,
-                              offset, seed, i, buf[i], expected);
+                    CHECK_MSG(false, "%s write size=%" PRIu64 " offset=%" PRIu64
+                              " seed=%016" PRIx64 " mismatch at %" PRIu64
+                              ": got=%02x expected=%02x", k->name, (uint64_t)size,
+                              (uint64_t)offset, seed, (uint64_t)i, buf[i], expected);
                 }
             }
             if (ok) {
@@ -146,9 +148,10 @@ static void test_copy(const kernel_entry *k, const uint8_t *src, uint8_t *dst,
                 }
                 if (dst[i] != expected) {
                     ok = false;
-                    CHECK_MSG(false, "%s copy size=%zu offset=%zu mismatch at %zu: "
-                              "got=%02x expected=%02x", k->name, size, offset, i,
-                              dst[i], expected);
+                    CHECK_MSG(false, "%s copy size=%" PRIu64 " offset=%" PRIu64
+                              " mismatch at %" PRIu64 ": got=%02x expected=%02x", k->name,
+                              (uint64_t)size, (uint64_t)offset, (uint64_t)i, dst[i],
+                              expected);
                 }
             }
             if (ok) {
@@ -273,8 +276,9 @@ static void test_backends_agree(const uint8_t *src, size_t cap)
                 if (memcat_kernels_select(st.id, &ops, err, sizeof(err))) {
                     uint64_t got = ops.read(src + offset, size);
                     CHECK_MSG(got == reference, "%s read sink differs from scalar "
-                              "(size=%zu offset=%zu): %016" PRIx64 " vs %016" PRIx64,
-                              st.name, size, offset, got, reference);
+                              "(size=%" PRIu64 " offset=%" PRIu64 "): %016" PRIx64
+                              " vs %016" PRIx64, st.name, (uint64_t)size,
+                              (uint64_t)offset, got, reference);
                 }
             }
         }

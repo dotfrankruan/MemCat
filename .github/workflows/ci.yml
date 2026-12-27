@@ -357,7 +357,7 @@ jobs:
           mkdir -p "$SYSROOT"
           curl -fsSL --retry 3 \
             https://download.freebsd.org/releases/amd64/amd64/15.2-RELEASE/base.txz \
-            | tar -xJf - -C "$SYSROOT" usr/include
+            | tar --warning=no-unknown-keyword -xJf - -C "$SYSROOT" ./usr/include
           export MEMCAT_FREEBSD_SYSROOT="$SYSROOT"
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \

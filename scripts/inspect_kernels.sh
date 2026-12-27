@@ -165,7 +165,7 @@ def x86_has(lines, reg):
 def x86_mem(lines, reg):
     # Vector load/store or vector ALU op with a memory operand (AT&T syntax uses '(').
     rx_op = re.compile(
-        r"\b(v?mov\w*|v?pxor\w*|v?pternlog\w*|v?por\w*|v?pand\w*|v?lddqu|pxor)\b",
+        r"\b(v?mov\w*|v?pxor\w*|v?xorps|v?xorpd|v?pternlog\w*|v?por\w*|v?pand\w*|v?lddqu)\b",
         re.IGNORECASE)
     rx_reg = re.compile(r"%" + reg + r"\d+", re.IGNORECASE)
     return sum(1 for line in lines if "(" in line and rx_op.search(line) and rx_reg.search(line))
@@ -271,31 +271,36 @@ for backend in BACKENDS:
                 detail = "vector-register lines=%d" % (xmm + ymm + zmm)
             elif backend == "sse2":
                 mem = x86_mem(lines, "xmm")
-                xor = count_lines(lines, r"\bpxor\b.*%xmm")
-                ok = xmm > 0 and ymm == 0 and zmm == 0
+                # Baseline SSE2 XOR may be encoded as pxor, xorps or xorpd.
+                xor = count_lines(lines, r"\b(pxor|xorps|xorpd)\b.*%xmm")
+                # No VEX/EVEX-encoded instructions are allowed in the
+                # baseline SSE2 backend (they require AVX/AVX-512 support).
+                vex = count_lines(lines, r"^\s*v[a-z0-9]+\b")
+                ok = xmm > 0 and ymm == 0 and zmm == 0 and vex == 0
                 need = 8 if fn in ("read", "write") else 16
                 ok = ok and mem >= need
                 if fn == "read":
                     ok = ok and xor >= 8
-                detail = "xmm=%d ymm=%d zmm=%d vector-mem=%d pxor=%d" % (xmm, ymm, zmm, mem, xor)
+                detail = "xmm=%d ymm=%d zmm=%d vector-mem=%d xor=%d vex=%d" % (
+                    xmm, ymm, zmm, mem, xor, vex)
             elif backend == "avx2":
                 mem = x86_mem(lines, "ymm")
-                xor = count_lines(lines, r"\bvpxor\b.*%ymm")
+                xor = count_lines(lines, r"\b(vpxor|vxorps|vxorpd)\b.*%ymm")
                 ok = ymm > 0 and zmm == 0
                 need = 8 if fn in ("read", "write") else 16
                 ok = ok and mem >= need
                 if fn == "read":
                     ok = ok and xor >= 8
-                detail = "ymm-reg-lines=%d zmm=%d vector-mem=%d vpxor=%d" % (ymm, zmm, mem, xor)
+                detail = "ymm-reg-lines=%d zmm=%d vector-mem=%d xor=%d" % (ymm, zmm, mem, xor)
             else:  # avx512
                 mem = x86_mem(lines, "zmm")
-                xor = count_lines(lines, r"\bvpxor\w*\b.*%zmm")
+                xor = count_lines(lines, r"\b(vpxorq|vpxord|vpxor|vxorps|vxorpd)\b.*%zmm")
                 ok = zmm > 0
                 need = 8 if fn in ("read", "write") else 16
                 ok = ok and mem >= need
                 if fn == "read":
                     ok = ok and xor >= 8
-                detail = "zmm-reg-lines=%d vector-mem=%d vpxor=%d" % (zmm, mem, xor)
+                detail = "zmm-reg-lines=%d vector-mem=%d xor=%d" % (zmm, mem, xor)
 
         elif arch == "riscv64":
             if backend == "scalar":

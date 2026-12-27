@@ -5,6 +5,7 @@ project(MemCat VERSION 1.1.0 LANGUAGES C)
 include(GNUInstallDirs)
 include(CTest)
 include(CheckCSourceCompiles)
+include(CheckCCompilerFlag)
 
 # ---------------------------------------------------------------------------
 # Options
@@ -119,13 +120,20 @@ elseif(MSVC)
     endif()
 endif()
 
+if(MEMCAT_ARCH_X86_64 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    # Some distro toolchains (e.g. Ubuntu 26.04) default to an x86-64-v3
+    # baseline.  Keep every translation unit at plain x86-64 (SSE2) so only
+    # the per-backend translation units carry optional ISA extensions.
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-march=x86-64>)
+endif()
+
 if(MEMCAT_NATIVE_ARCH AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    if(MEMCAT_ARCH_X86_64)
-        add_compile_options($<$<COMPILE_LANGUAGE:C>:-march=native>)
-    elseif(MEMCAT_ARCH_AARCH64 OR MEMCAT_ARCH_PPC64LE)
-        add_compile_options($<$<COMPILE_LANGUAGE:C>:-mcpu=native>)
-    elseif(MEMCAT_ARCH_RISCV64)
-        add_compile_options($<$<COMPILE_LANGUAGE:C>:-mcpu=native>)
+    # Tuning only: never enable optional ISA extensions for the whole
+    # executable (dispatch/portability requires baseline code everywhere
+    # outside the per-backend translation units).
+    check_c_compiler_flag("-mtune=native" MEMCAT_HAVE_MTUNE_NATIVE)
+    if(MEMCAT_HAVE_MTUNE_NATIVE)
+        add_compile_options($<$<COMPILE_LANGUAGE:C>:-mtune=native>)
     endif()
 endif()
 
@@ -290,8 +298,8 @@ target_compile_definitions(memcat_core PUBLIC
 )
 
 # Apply optional-ISA flags only to the translation unit that implements them.
-if(MEMCAT_HAVE_SSE2 AND MEMCAT_SSE2_FLAGS)
-    set_source_files_properties(src/kernels_sse2.c PROPERTIES COMPILE_OPTIONS "${MEMCAT_SSE2_FLAGS}")
+if(MEMCAT_HAVE_SSE2 AND MEMCAT_HAVE_SSE2_FLAGS)
+    set_source_files_properties(src/kernels_sse2.c PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_SSE2_FLAGS}")
 endif()
 if(MEMCAT_HAVE_AVX2)
     set_source_files_properties(src/kernels_avx2.c PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_AVX2_FLAGS}")
