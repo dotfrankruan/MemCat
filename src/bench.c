@@ -24,7 +24,7 @@ typedef struct {
 } start_gate;
 
 typedef struct {
-    uint64_t elapsed_ns;
+    uint64_t start_ns;
     uint64_t end_ns;
     uint64_t bytes;
     uint64_t sink;
@@ -207,7 +207,7 @@ static void *worker_main(void *arg)
         }
 
         worker_slot *slot = &w->slots[(size_t)s * w->threads + w->index];
-        slot->elapsed_ns = t1 > t0 ? t1 - t0 : 1;
+        slot->start_ns = t0;
         slot->end_ns = t1;
         slot->bytes = bytes;
         slot->sink = sink;
@@ -626,8 +626,6 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
             break;
         }
         atomic_store_explicit(&gate.ready, 0, memory_order_relaxed);
-        const uint64_t start = memcat_now_ns();
-        result->samples[s].start_ns = start;
         atomic_store_explicit(&gate.go, s + 1, memory_order_release);
         if (!main_wait_counter(&gate, &gate.done, nthreads)) {
             aborted = true;
@@ -678,20 +676,25 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
     for (unsigned s = 0; s < repeats; s++) {
         memcat_sample *sm = &result->samples[s];
         uint64_t total = 0;
+        uint64_t min_start = UINT64_MAX;
         uint64_t max_end = 0;
         for (unsigned i = 0; i < nthreads; i++) {
             const worker_slot *ws = &slots[(size_t)s * nthreads + i];
-            sm->workers[i].elapsed_ns = ws->elapsed_ns;
+            sm->workers[i].elapsed_ns = ws->end_ns > ws->start_ns ? ws->end_ns - ws->start_ns : 1;
             sm->workers[i].bytes = ws->bytes;
             total += ws->bytes;
+            if (ws->start_ns < min_start) {
+                min_start = ws->start_ns;
+            }
             if (ws->end_ns > max_end) {
                 max_end = ws->end_ns;
             }
             result->checksum ^= ws->sink;
         }
         sm->total_bytes = total;
+        sm->start_ns = min_start;
         sm->end_ns = max_end;
-        sm->wall_elapsed_ns = max_end > sm->start_ns ? max_end - sm->start_ns : 1;
+        sm->wall_elapsed_ns = max_end > min_start ? max_end - min_start : 1;
         sm->aggregate_gbps = (double)total / (double)sm->wall_elapsed_ns;
         sm->aggregate_bytes_per_sec = sm->aggregate_gbps * 1e9;
         sm->aggregate_gibps = memcat_gbps_to_gibps(sm->aggregate_gbps);

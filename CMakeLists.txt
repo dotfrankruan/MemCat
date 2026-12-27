@@ -79,6 +79,7 @@ set(MEMCAT_CORE_SOURCES
     src/latency.c
     src/sweep.c
     src/scale.c
+    src/output.c
     src/kernels.c
     src/kernels_neon.c
     src/kernels_scalar.c
@@ -119,6 +120,17 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(memcat_core PUBLIC Threads::Threads)
+
+# ---------------------------------------------------------------------------
+# Command-line executable
+# ---------------------------------------------------------------------------
+add_executable(memcat src/main.c src/cli.c)
+target_link_libraries(memcat PRIVATE memcat_core)
+set_target_properties(memcat PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
 
 # ---------------------------------------------------------------------------
 # Tests
