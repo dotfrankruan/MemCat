@@ -11,26 +11,18 @@ permissions:
 
 jobs:
   macos-arm64:
-    name: macOS arm64 (asm ${{ matrix.asm }})
+    name: macOS arm64 (Apple Clang, asm ON + OFF)
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        asm: ["ON", "OFF"]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure
-        run: >
-          cmake -S . -B build
-          -DCMAKE_BUILD_TYPE=Release
-          -DMEMCAT_ENABLE_ASM=${{ matrix.asm }}
-          -DMEMCAT_WARNINGS_AS_ERRORS=ON
+      - name: Configure and build (asm ON)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DMEMCAT_ENABLE_ASM=ON -DMEMCAT_WARNINGS_AS_ERRORS=ON
+          cmake --build build --parallel
 
-      - name: Build
-        run: cmake --build build --parallel
-
-      - name: Run tests
+      - name: Run tests (asm ON)
         run: ctest --test-dir build --output-on-failure
 
       - name: Inspect generated AArch64 kernels
@@ -40,6 +32,15 @@ jobs:
         run: |
           ./build/memcat read --size 4M --threads 2 --repeats 2 --json - \
             | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['command']=='read'; assert d['results']['aggregate']['gbps']['median'] > 0; assert d['results']['aggregate']['gibps']['median'] > 0; print('macOS CLI smoke OK')"
+
+      - name: Configure and build (asm OFF)
+        run: |
+          cmake -S . -B build-noasm -DCMAKE_BUILD_TYPE=Release \
+            -DMEMCAT_ENABLE_ASM=OFF -DMEMCAT_WARNINGS_AS_ERRORS=ON
+          cmake --build build-noasm --parallel
+
+      - name: Run tests (asm OFF)
+        run: ctest --test-dir build-noasm --output-on-failure
 
   linux-arm64:
     name: Linux arm64 (${{ matrix.cc }}, asm ${{ matrix.asm }})
