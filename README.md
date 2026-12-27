@@ -595,7 +595,7 @@ Test suite:
 
 GitHub Actions (`.github/workflows/ci.yml`) runs:
 
-* macOS arm64 (`macos-15`) with Apple Clang, assembly backend ON and OFF.
+* macOS arm64 (`macos-14`) with Apple Clang, assembly backend ON and OFF.
 * Linux arm64 (`ubuntu-24.04-arm`) with GCC and Clang, assembly backend ON,
   and GCC with it OFF.
 * Linux x86-64 scalar fallback with GCC and Clang (portability and scalar
