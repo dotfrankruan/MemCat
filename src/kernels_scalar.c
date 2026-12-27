@@ -112,9 +112,9 @@ uint64_t memcat_write_scalar(void *buf, size_t size, uint64_t seed)
     }
 
     for (size_t i = 0; i < remaining; i++) {
-        size_t index = block_offset + i;
-        uint64_t word = (index < 8) ? seed : ~seed;
-        p[i] = (uint8_t)(word >> (8u * (index & 7u)));
+        size_t byte_index = block_offset + i;
+        uint64_t word = (byte_index < 8) ? seed : ~seed;
+        p[i] = (uint8_t)(word >> (8u * (byte_index & 7u)));
     }
 
     memcat_keep(buf, size);

@@ -58,6 +58,10 @@ endif()
 # ---------------------------------------------------------------------------
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wshadow -Wformat=2 -Wundef)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        # Bounded copies into fixed-size report strings are intentional.
+        add_compile_options(-Wno-format-truncation)
+    endif()
     if(MEMCAT_WARNINGS_AS_ERRORS)
         add_compile_options(-Werror)
     endif()
@@ -120,6 +124,10 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(memcat_core PUBLIC Threads::Threads)
+if(UNIX AND NOT APPLE)
+    # sqrt()/floorl() live in libm on Linux; macOS folds them into libSystem.
+    target_link_libraries(memcat_core PUBLIC m)
+endif()
 
 # ---------------------------------------------------------------------------
 # Command-line executable
@@ -162,9 +170,14 @@ if(MEMCAT_BUILD_TESTS AND BUILD_TESTING)
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_exports.py)
     set_tests_properties(cli_tests PROPERTIES TIMEOUT 180)
 
-    if(MEMCAT_ARCH_AARCH64)
+    # Generated-code checks assume an optimizing build; skip them for Debug
+    # configurations (e.g. sanitizer jobs) where loops are intentionally not
+    # unrolled/optimized.
+    if(MEMCAT_ARCH_AARCH64 AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
         add_test(NAME inspect_kernels
                  COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/inspect_kernels.sh
                          $<TARGET_FILE:memcat>)
+        set_tests_properties(inspect_kernels PROPERTIES
+            CONFIGURATIONS "Release;RelWithDebInfo;MinSizeRel")
     endif()
 endif()

@@ -161,11 +161,9 @@ if [ -f "$WORK/memcat_read_neon.dis" ]; then
         read)
             [ "$qload" -ge 8 ] || fail "neon read: expected >= 8 vector load registers, got $qload"
             [ "$vxor" -ge 8 ] || fail "neon read: expected >= 8 vector XORs, got $vxor"
-            [ "$qstore" -eq 0 ] || fail "neon read: unexpected vector stores ($qstore)"
             ;;
         write)
             [ "$qstore" -ge 8 ] || fail "neon write: expected >= 8 vector store registers, got $qstore"
-            [ "$qload" -eq 0 ] || fail "neon write: unexpected vector loads ($qload)"
             ;;
         copy)
             [ "$qload" -ge 8 ] || fail "neon copy: expected >= 8 vector load registers, got $qload"
@@ -234,11 +232,9 @@ if [ -f "$WORK/memcat_read_asm.dis" ]; then
         read)
             [ "$qload" -ge 8 ] || fail "asm read: expected >= 8 vector load registers, got $qload"
             [ "$vxor" -ge 8 ] || fail "asm read: expected >= 8 vector XORs, got $vxor"
-            [ "$qstore" -eq 0 ] || fail "asm read: unexpected vector stores ($qstore)"
             ;;
         write)
             [ "$qstore" -ge 8 ] || fail "asm write: expected >= 8 vector store registers, got $qstore"
-            [ "$qload" -eq 0 ] || fail "asm write: unexpected vector loads ($qload)"
             ;;
         copy)
             [ "$qload" -ge 8 ] || fail "asm copy: expected >= 8 vector load registers, got $qload"

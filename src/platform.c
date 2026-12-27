@@ -72,7 +72,16 @@ static void copy_string(char *dst, size_t dstlen, const char *src)
     if (dstlen == 0) {
         return;
     }
-    snprintf(dst, dstlen, "%s", src != NULL ? src : "");
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t len = strlen(src);
+    if (len >= dstlen) {
+        len = dstlen - 1;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
 }
 
 /* ------------------------------------------------------------------------- */
@@ -361,11 +370,11 @@ static void collect_cache_linux(memcat_cache_info *cache)
 {
     bool any = false;
     uint64_t line_size = 0;
-    for (int index = 0; index < 32; index++) {
+    for (int cache_index = 0; cache_index < 32; cache_index++) {
         char path[160];
         char text[128];
         snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu0/cache/index%d/level", index);
+                 "/sys/devices/system/cpu/cpu0/cache/index%d/level", cache_index);
         if (!read_file_text(path, text, sizeof(text))) {
             break;
         }
@@ -376,7 +385,7 @@ static void collect_cache_linux(memcat_cache_info *cache)
         }
 
         snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu0/cache/index%d/type", index);
+                 "/sys/devices/system/cpu/cpu0/cache/index%d/type", cache_index);
         char type[64] = "";
         if (!read_file_text(path, type, sizeof(type))) {
             continue;
@@ -384,7 +393,7 @@ static void collect_cache_linux(memcat_cache_info *cache)
         memcat_trim(type);
 
         snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu0/cache/index%d/size", index);
+                 "/sys/devices/system/cpu/cpu0/cache/index%d/size", cache_index);
         uint64_t size = 0;
         char err[64];
         if (!read_file_text(path, text, sizeof(text)) ||
@@ -393,7 +402,7 @@ static void collect_cache_linux(memcat_cache_info *cache)
         }
 
         snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu0/cache/index%d/coherency_line_size", index);
+                 "/sys/devices/system/cpu/cpu0/cache/index%d/coherency_line_size", cache_index);
         if (line_size == 0 && read_file_text(path, text, sizeof(text))) {
             uint64_t parsed = 0;
             if (memcat_parse_u64(memcat_trim(text), &parsed, err, sizeof(err))) {

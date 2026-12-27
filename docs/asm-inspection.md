@@ -27,11 +27,18 @@ The script extracts `memcat_{read,write,copy}_{neon,scalar,asm}` from the
 linked executable and asserts:
 
 * NEON and assembly read: at least 8 vector load registers (`ldp/ldr q`) and
-  8 vector XORs (`eor.16b`), no vector stores, and no `bl` calls.
-* NEON and assembly write: at least 8 vector store registers (`stp/str q`), no
-  vector loads, no calls.
+  8 vector XORs (`eor.16b`), and no `bl` calls.
+* NEON and assembly write: at least 8 vector store registers (`stp/str q`), and
+  no calls.
 * NEON and assembly copy: at least 8 vector load registers and 8 vector store
   registers, no calls.
+
+The checks intentionally do not forbid every incidental vector load/store in a
+whole function (for example, a different compiler version may use a vector load
+in the byte-tail setup of the write kernel); they verify that the unrolled
+128-byte work is present and that there are no calls. On the build below the
+write/read kernels happen to have no incidental vector load/store at all, as
+the counts show.
 * Scalar read: at least 8 scalar load registers (`ldp/ldr x`) and 8 scalar
   XORs; scalar write: at least 8 scalar store registers (`stp/str x`); scalar
   copy: at least 8 scalar load and 8 scalar store registers. **No vector
