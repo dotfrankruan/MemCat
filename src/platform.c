@@ -281,7 +281,12 @@ int memcat_worker_apply_affinity(int cpu, int *actual_cpu, char *err, size_t err
         return (int)(code != 0 ? code : EINVAL);
     }
     if (actual_cpu != NULL) {
-        *actual_cpu = (int)GetCurrentProcessorNumber();
+        DWORD current = GetCurrentProcessorNumber();
+        for (int tries = 0; tries < 1000 && (mask & ((DWORD_PTR)1 << current)) == 0; tries++) {
+            SwitchToThread();
+            current = GetCurrentProcessorNumber();
+        }
+        *actual_cpu = (int)current;
     }
     return 0;
 #else

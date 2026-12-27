@@ -297,7 +297,7 @@ static void test_validation(void)
     bad = cfg;
     bad.affinity_cpus = &cpu;
     bad.affinity_cpu_count = 1;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__) || defined(_WIN32)
     CHECK(memcat_bench_validate(&bad, err, sizeof(err)));
 #else
     CHECK(!memcat_bench_validate(&bad, err, sizeof(err)));
@@ -385,6 +385,31 @@ static void test_affinity_run(void)
             int expected = cpus[i % cfg.affinity_cpu_count];
             CHECK_U64((uint64_t)(res.per_thread[i].cpu >= 0 ? res.per_thread[i].cpu : -1),
                       (uint64_t)expected);
+        }
+        memcat_bench_result_free(&res);
+    }
+#elif defined(_WIN32)
+    int cpus[1] = { 0 };
+    memcat_bench_config cfg;
+    memcat_bench_config_init(&cfg);
+    cfg.mode = MEMCAT_BENCH_READ;
+    cfg.size_bytes = 64 * 1024;
+    cfg.threads = 2;
+    cfg.warmup = 0;
+    cfg.repeats = 1;
+    cfg.affinity_cpus = cpus;
+    cfg.affinity_cpu_count = 1;
+
+    memcat_bench_result res;
+    char err[256] = "";
+    bool ok = memcat_bench_run(&cfg, &res, err, sizeof(err));
+    CHECK_MSG(ok, "affinity bench failed: %s", err);
+    if (ok) {
+        CHECK(res.affinity_requested);
+        CHECK(res.affinity_applied);
+        CHECK_U64(res.affinity_cpu_count, 1);
+        for (unsigned i = 0; i < res.threads; i++) {
+            CHECK_U64((uint64_t)res.per_thread[i].cpu, 0);
         }
         memcat_bench_result_free(&res);
     }

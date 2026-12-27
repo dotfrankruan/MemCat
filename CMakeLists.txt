@@ -17,6 +17,7 @@ option(MEMCAT_ENABLE_AVX512 "Build the x86-64 AVX-512F backend when the toolchai
 option(MEMCAT_ENABLE_SVE "Build the AArch64 SVE/SVE2 backends when the toolchain supports them" ON)
 option(MEMCAT_ENABLE_RVV "Build the RISC-V RVV 1.0 backend when the toolchain supports it" ON)
 option(MEMCAT_ENABLE_VSX "Build the POWER VSX backend when the toolchain supports it" ON)
+option(MEMCAT_COMPILE_ONLY "Compile the core library only (no executable/tests); for compile-only cross validation" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -136,8 +137,14 @@ if(MSVC AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
     set(MEMCAT_MSVC_STYLE ON)
 endif()
 
+set(MEMCAT_APPLE_CLANG OFF)
+if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+    set(MEMCAT_APPLE_CLANG ON)
+endif()
+
 # memcat_try_isa(<out_var> <source> <flag-set>...)
-# Sets <out_var> to ON and MEMCAT_<out_var>_FLAGS to the first flag set that
+# Each flag-set is a single space-separated string, e.g. "-mcpu=power8 -mvsx".
+# Sets <out_var> to ON and <out_var>_FLAGS to the first flag list that
 # compiles <source>.  Optional ISA flags are applied only to the backend source
 # file that needs them.
 function(memcat_try_isa out_var source)
@@ -147,13 +154,15 @@ function(memcat_try_isa out_var source)
     set(${out_var} OFF PARENT_SCOPE)
     set(${out_var}_FLAGS "" PARENT_SCOPE)
     foreach(_flags IN LISTS ARGN)
-        set(CMAKE_REQUIRED_FLAGS "${_flags}")
-        string(MAKE_C_IDENTIFIER "MEMCAT_ISA_${out_var}_${_flags}" _cache_var)
+        string(REPLACE ";" " " _flags_space "${_flags}")
+        set(CMAKE_REQUIRED_FLAGS "${_flags_space}")
+        string(MAKE_C_IDENTIFIER "MEMCAT_ISA_${out_var}_${_flags_space}" _cache_var)
         unset(${_cache_var} CACHE)
         check_c_source_compiles("${source}" ${_cache_var})
         if(${_cache_var})
+            separate_arguments(_flag_list UNIX_COMMAND "${_flags_space}")
             set(${out_var} ON PARENT_SCOPE)
-            set(${out_var}_FLAGS "${_flags}" PARENT_SCOPE)
+            set(${out_var}_FLAGS "${_flag_list}" PARENT_SCOPE)
             set(CMAKE_TRY_COMPILE_TARGET_TYPE "${_saved_try_type}")
             set(CMAKE_REQUIRED_FLAGS "${_saved_required_flags}")
             return()
@@ -187,15 +196,28 @@ if(MEMCAT_ARCH_X86_64)
         endif()
     endif()
 elseif(MEMCAT_ARCH_AARCH64 AND MEMCAT_ENABLE_SVE AND NOT MEMCAT_MSVC_STYLE)
-    memcat_try_isa(MEMCAT_HAVE_SVE "${_src_sve}"
-        "-march=armv8.2-a+sve" "-march=armv8-a+sve")
-    memcat_try_isa(MEMCAT_HAVE_SVE2 "${_src_sve2}"
-        "-march=armv8.5-a+sve2" "-march=armv9-a+sve2")
+    if(MEMCAT_APPLE_CLANG)
+        # Apple Clang targets Apple Silicon CPU features (e.g. FEAT_SHA3) by
+        # default and may emit SHA3 EOR3 in baseline/SVE code.  -mcpu=generic
+        # restricts code generation to the requested architecture features so
+        # SVE/SVE2/NEON kernels only use the ISA they are runtime-gated on.
+        memcat_try_isa(MEMCAT_HAVE_SVE "${_src_sve}"
+            "-mcpu=generic -march=armv8.2-a+sve"
+            "-mcpu=generic -march=armv8-a+sve")
+        memcat_try_isa(MEMCAT_HAVE_SVE2 "${_src_sve2}"
+            "-mcpu=generic -march=armv8.5-a+sve2"
+            "-mcpu=generic -march=armv9-a+sve2")
+    else()
+        memcat_try_isa(MEMCAT_HAVE_SVE "${_src_sve}"
+            "-march=armv8.2-a+sve" "-march=armv8-a+sve")
+        memcat_try_isa(MEMCAT_HAVE_SVE2 "${_src_sve2}"
+            "-march=armv8.5-a+sve2" "-march=armv9-a+sve2")
+    endif()
 elseif(MEMCAT_ARCH_RISCV64 AND MEMCAT_ENABLE_RVV AND NOT MEMCAT_MSVC_STYLE)
     memcat_try_isa(MEMCAT_HAVE_RVV "${_src_rvv}" "-march=rv64gcv" "-march=rv64gcv1p0")
 elseif(MEMCAT_ARCH_PPC64LE AND MEMCAT_ENABLE_VSX AND NOT MEMCAT_MSVC_STYLE)
     memcat_try_isa(MEMCAT_HAVE_VSX "${_src_vsx}"
-        "-mcpu=power8;-mvsx;-maltivec" "-mcpu=power9;-mvsx;-maltivec" "-mvsx;-maltivec")
+        "-mcpu=power8 -mvsx -maltivec" "-mcpu=power9 -mvsx -maltivec" "-mvsx -maltivec")
 endif()
 
 # Normalize booleans to 0/1 for C preprocessor definitions.
@@ -277,6 +299,10 @@ endif()
 if(MEMCAT_HAVE_AVX512)
     set_source_files_properties(src/kernels_avx512.c PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_AVX512_FLAGS}")
 endif()
+if(MEMCAT_HAVE_NEON AND MEMCAT_APPLE_CLANG)
+    # Keep baseline NEON free of Apple-Silicon-only optional extensions (SHA3).
+    set_source_files_properties(src/kernels_neon.c PROPERTIES COMPILE_OPTIONS "-mcpu=generic")
+endif()
 if(MEMCAT_HAVE_SVE)
     set_source_files_properties(src/kernels_sve.c PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_SVE_FLAGS}")
 endif()
@@ -320,18 +346,20 @@ endif()
 # ---------------------------------------------------------------------------
 # Command-line executable
 # ---------------------------------------------------------------------------
-add_executable(memcat src/main.c src/cli.c)
-target_link_libraries(memcat PRIVATE memcat_core)
-set_target_properties(memcat PROPERTIES
-    C_STANDARD 17
-    C_STANDARD_REQUIRED ON
-    C_EXTENSIONS OFF
-)
+if(NOT MEMCAT_COMPILE_ONLY)
+    add_executable(memcat src/main.c src/cli.c)
+    target_link_libraries(memcat PRIVATE memcat_core)
+    set_target_properties(memcat PROPERTIES
+        C_STANDARD 17
+        C_STANDARD_REQUIRED ON
+        C_EXTENSIONS OFF
+    )
+endif()
 
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
-if(MEMCAT_BUILD_TESTS AND BUILD_TESTING)
+if(NOT MEMCAT_COMPILE_ONLY AND MEMCAT_BUILD_TESTS AND BUILD_TESTING)
     function(memcat_add_test name)
         add_executable(${name} ${ARGN})
         target_link_libraries(${name} PRIVATE memcat_core)
@@ -352,7 +380,7 @@ if(MEMCAT_BUILD_TESTS AND BUILD_TESTING)
     memcat_add_test(test_scale tests/test_scale.c)
     memcat_add_test(test_output tests/test_output.c)
 
-    if(NOT WIN32)
+    if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME cli_tests
                  COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh
                          $<TARGET_FILE:memcat>
@@ -363,7 +391,8 @@ if(MEMCAT_BUILD_TESTS AND BUILD_TESTING)
     # Generated-code checks assume an optimizing build; skip them for Debug
     # configurations (e.g. sanitizer jobs) where loops are intentionally not
     # unrolled/optimized.
-    if((MEMCAT_ARCH_AARCH64 OR MEMCAT_ARCH_X86_64) AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    if((MEMCAT_ARCH_AARCH64 OR MEMCAT_ARCH_X86_64 OR MEMCAT_ARCH_RISCV64 OR
+        MEMCAT_ARCH_PPC64LE) AND NOT WIN32 AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
         add_test(NAME inspect_kernels
                  COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/inspect_kernels.sh
                          $<TARGET_FILE:memcat>)

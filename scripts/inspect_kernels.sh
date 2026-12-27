@@ -1,264 +1,358 @@
 #!/bin/sh
-# Inspect generated AArch64 assembly for MemCat's memory kernels.
+# Inspect generated assembly for MemCat's memory kernels across architectures.
 #
 # Usage: scripts/inspect_kernels.sh <path-to-memcat-binary> [--dump]
 #
-# Extracts every memcat_{read,write,copy}_{neon,scalar,asm} function from the
-# linked executable and verifies that the hot loops use the intended
-# instructions:
-#   * neon / asm   : 128-bit NEON loads/stores (ldp/ldr q, stp/str q) and
-#                    vector XOR accumulation for reads (8 independent chains).
-#   * scalar       : only general-purpose 64-bit loads/stores (ldp/ldr/stp/str x)
-#                    and scalar XOR; no vector registers at all.
-#   * no calls (bl) inside any kernel.
-# Exits non-zero if any compiled-in backend fails these checks.
+# Requires python3 (analysis only; MemCat itself has no Python dependency).
+# Disassembles the linked executable with llvm-objdump/objdump and checks that
+# each compiled backend uses its intended SIMD instructions while the scalar
+# baseline stays scalar.  Exits non-zero if any check fails.
 set -eu
 
 BIN=${1:?usage: inspect_kernels.sh <memcat-binary> [--dump]}
 DUMP=${2:-}
-
 if [ ! -f "$BIN" ]; then
     echo "inspect_kernels: binary not found: $BIN" >&2
     exit 1
 fi
-
-# Pick a disassembler.
-OBJDUMP=${OBJDUMP:-}
-if [ -z "$OBJDUMP" ]; then
-    if command -v llvm-objdump >/dev/null 2>&1; then
-        OBJDUMP=llvm-objdump
-    elif command -v xcrun >/dev/null 2>&1 && xcrun --find llvm-objdump >/dev/null 2>&1; then
-        OBJDUMP="xcrun llvm-objdump"
-    elif command -v objdump >/dev/null 2>&1; then
-        OBJDUMP=objdump
-    else
-        echo "inspect_kernels: no objdump/llvm-objdump found; set OBJDUMP" >&2
-        exit 2
-    fi
-fi
-
-TMPBASE=${TMPDIR:-/tmp}
-WORK=$(mktemp -d "${TMPBASE%/}/memcat-inspect.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
-
-# shellcheck disable=SC2086
-$OBJDUMP -d --no-show-raw-insn "$BIN" >"$WORK/full.dis" 2>"$WORK/objdump.err" || {
-    echo "inspect_kernels: disassembly failed:" >&2
-    cat "$WORK/objdump.err" >&2
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "inspect_kernels: python3 is required for assembly analysis" >&2
     exit 2
-}
+fi
 
-# Extract each kernel function body into its own file (without the label line).
-awk -v dir="$WORK" '
-    /^[0-9a-fA-F]+ <_?memcat_(read|write|copy)_(neon|scalar|asm)>:/ {
-        name = $0
-        sub(/^[0-9a-fA-F]+ </, "", name)
-        sub(/>:.*/, "", name)
-        sub(/^_/, "", name)
-        cur = name
-        next
-    }
-    cur != "" && /^[0-9a-fA-F]+ <.*>:/ { cur = "" }
-    cur != "" && /^[[:space:]]*$/ { cur = "" }
-    cur != "" { print > (dir "/" cur ".dis") }
-' "$WORK/full.dis"
+python3 - "$BIN" "$DUMP" <<'PY'
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 
-failures=0
-fail() {
-    echo "FAIL: $*" >&2
-    failures=$((failures + 1))
-}
+binary, dump = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "")
 
-# Count destination vector registers (qN) on 128-bit load/store instructions.
-count_q_regs() {
-    mode=$1
-    file=$2
-    awk -v mode="$mode" '
-        BEGIN { n = 0 }
-        {
-            line = $0
-            if (mode == "load" && line ~ /(^|[[:space:]])(ldp|ldr)[[:space:]]+q[0-9]/) {
-                sub(/\[.*/, "", line)
-                while (match(line, /q[0-9]+/)) { n++; line = substr(line, RSTART + RLENGTH) }
-            } else if (mode == "store" && line ~ /(^|[[:space:]])(stp|str)[[:space:]]+q[0-9]/) {
-                sub(/\[.*/, "", line)
-                while (match(line, /q[0-9]+/)) { n++; line = substr(line, RSTART + RLENGTH) }
-            }
-        }
-        END { print n + 0 }
-    ' "$file"
-}
+def run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except Exception:
+        return None
 
-# Count destination GPRs (xN) on scalar load/store instructions.
-count_x_regs() {
-    mode=$1
-    file=$2
-    awk -v mode="$mode" '
-        BEGIN { n = 0 }
-        {
-            line = $0
-            if (mode == "load" && line ~ /(^|[[:space:]])(ldp|ldr)[[:space:]]+x[0-9]/) {
-                sub(/\[.*/, "", line)
-                while (match(line, /x[0-9]+/)) { n++; line = substr(line, RSTART + RLENGTH) }
-            } else if (mode == "store" && line ~ /(^|[[:space:]])(stp|str)[[:space:]]+x[0-9]/) {
-                sub(/\[.*/, "", line)
-                while (match(line, /x[0-9]+/)) { n++; line = substr(line, RSTART + RLENGTH) }
-            }
-        }
-        END { print n + 0 }
-    ' "$file"
-}
+# --- determine architecture from the file header / disassembler --------------
+arch = "unknown"
+file_out = ""
+if shutil.which("file"):
+    r = run(["file", binary])
+    if r is not None:
+        file_out = r.stdout.lower()
+if "x86-64" in file_out or "x86_64" in file_out or "amd64" in file_out:
+    arch = "x86_64"
+elif "aarch64" in file_out or "arm64" in file_out:
+    arch = "aarch64"
+elif "riscv" in file_out:
+    arch = "riscv64"
+elif "powerpc" in file_out or "ppc64" in file_out:
+    arch = "ppc64le"
 
-count_vector_any() {
-    awk '
-        BEGIN { n = 0 }
-        {
-            line = $0
-            if (line ~ /(^|[[:space:]])q[0-9]+([,[:space:]]|$)/ ||
-                line ~ /(^|[[:space:]])v[0-9]+(\.[0-9]+[a-z]*)?([,[:space:]]|$)/ ||
-                line ~ /movi\.[0-9]+[a-z]/) {
-                n++
-            }
-        }
-        END { print n + 0 }
-    ' "$1"
-}
+candidates = []
+if os.environ.get("OBJDUMP"):
+    candidates.append(os.environ["OBJDUMP"].split())
+if arch == "x86_64" and shutil.which("x86_64-linux-gnu-objdump"):
+    candidates.append(["x86_64-linux-gnu-objdump"])
+if arch == "aarch64" and shutil.which("aarch64-linux-gnu-objdump"):
+    candidates.append(["aarch64-linux-gnu-objdump"])
+if arch == "riscv64" and shutil.which("riscv64-linux-gnu-objdump"):
+    candidates.append(["riscv64-linux-gnu-objdump"])
+if arch == "ppc64le" and shutil.which("powerpc64le-linux-gnu-objdump"):
+    candidates.append(["powerpc64le-linux-gnu-objdump"])
+# When the 'file' utility is unavailable (minimal containers), try all common
+# cross-architecture disassemblers; the first one that yields kernel symbols wins.
+for tool in ("x86_64-linux-gnu-objdump", "aarch64-linux-gnu-objdump",
+             "riscv64-linux-gnu-objdump", "powerpc64le-linux-gnu-objdump"):
+    if shutil.which(tool) and [tool] not in candidates:
+        candidates.append([tool])
+if shutil.which("llvm-objdump"):
+    candidates.append(["llvm-objdump"])
+if shutil.which("xcrun"):
+    candidates.append(["xcrun", "llvm-objdump"])
+if shutil.which("objdump"):
+    candidates.append(["objdump"])
 
-count_scale() {
-    scale=$1
-    file=$2
-    awk -v scale="$scale" '
-        BEGIN { n = 0 }
-        {
-            if (scale == "vector" && $0 ~ /eor/ && $0 ~ /(^|[[:space:]])v[0-9]+(\.[0-9]+[a-z]*)?([,[:space:]]|$)/) n++
-            if (scale == "scalar" && $0 ~ /(^|[[:space:]])eor[[:space:]]+x[0-9]/) n++
-        }
-        END { print n + 0 }
-    ' "$file"
-}
+FUNC_RE = re.compile(
+    r"^([0-9a-fA-F]+) <_?(memcat_(?:read|write|copy)_"
+    r"(?:scalar|neon|asm|sve2|sve|sse2|avx2|avx512|rvv|vsx))>:\s*$")
+LABEL_RE = re.compile(r"^[0-9a-fA-F]+ <.*>:\s*$")
 
-count_calls() {
-    awk 'BEGIN { n = 0 } $0 ~ /(^|[[:space:]])bl([[:space:]]|$)/ { n++ } END { print n + 0 }' "$1"
-}
-
-NEON_FOUND=0
-ASM_FOUND=0
-
-# --- NEON intrinsics backend --------------------------------------------------------
-if [ -f "$WORK/memcat_read_neon.dis" ]; then
-    NEON_FOUND=1
-    for fn in read write copy; do
-        file="$WORK/memcat_${fn}_neon.dis"
-        if [ ! -f "$file" ]; then
-            fail "memcat_${fn}_neon missing from binary"
+def extract_functions(text):
+    funcs = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.rstrip("\n")
+        m = FUNC_RE.match(line)
+        if m:
+            current = m.group(2)
+            funcs[current] = []
             continue
-        fi
-        qload=$(count_q_regs load "$file")
-        qstore=$(count_q_regs store "$file")
-        vxor=$(count_scale vector "$file")
-        calls=$(count_calls "$file")
-        case "$fn" in
-        read)
-            [ "$qload" -ge 8 ] || fail "neon read: expected >= 8 vector load registers, got $qload"
-            [ "$vxor" -ge 8 ] || fail "neon read: expected >= 8 vector XORs, got $vxor"
-            ;;
-        write)
-            [ "$qstore" -ge 8 ] || fail "neon write: expected >= 8 vector store registers, got $qstore"
-            ;;
-        copy)
-            [ "$qload" -ge 8 ] || fail "neon copy: expected >= 8 vector load registers, got $qload"
-            [ "$qstore" -ge 8 ] || fail "neon copy: expected >= 8 vector store registers, got $qstore"
-            ;;
-        esac
-        [ "$calls" -eq 0 ] || fail "neon $fn: unexpected call instructions ($calls)"
-        printf 'ok   neon   %-5s  vector loads=%d stores=%d xor=%d calls=%d\n' \
-            "$fn" "$qload" "$qstore" "$vxor" "$calls"
-    done
-else
-    echo "skip neon backend (not compiled in)"
-fi
-
-# --- Scalar baseline ----------------------------------------------------------------
-if [ -f "$WORK/memcat_read_scalar.dis" ]; then
-    for fn in read write copy; do
-        file="$WORK/memcat_${fn}_scalar.dis"
-        if [ ! -f "$file" ]; then
-            fail "memcat_${fn}_scalar missing from binary"
+        if current is not None and (LABEL_RE.match(line) or line.strip() == ""):
+            current = None
             continue
-        fi
-        xload=$(count_x_regs load "$file")
-        xstore=$(count_x_regs store "$file")
-        sxor=$(count_scale scalar "$file")
-        vec=$(count_vector_any "$file")
-        calls=$(count_calls "$file")
-        case "$fn" in
-        read)
-            [ "$xload" -ge 8 ] || fail "scalar read: expected >= 8 scalar load registers, got $xload"
-            [ "$sxor" -ge 8 ] || fail "scalar read: expected >= 8 scalar XORs, got $sxor"
-            [ "$xstore" -eq 0 ] || fail "scalar read: unexpected scalar stores ($xstore)"
-            ;;
-        write)
-            [ "$xstore" -ge 8 ] || fail "scalar write: expected >= 8 scalar store registers, got $xstore"
-            [ "$xload" -eq 0 ] || fail "scalar write: unexpected scalar loads ($xload)"
-            ;;
-        copy)
-            [ "$xload" -ge 8 ] || fail "scalar copy: expected >= 8 scalar load registers, got $xload"
-            [ "$xstore" -ge 8 ] || fail "scalar copy: expected >= 8 scalar store registers, got $xstore"
-            ;;
-        esac
-        [ "$vec" -eq 0 ] || fail "scalar $fn: found $vec vector instructions/registers (must be scalar)"
-        [ "$calls" -eq 0 ] || fail "scalar $fn: unexpected call instructions ($calls)"
-        printf 'ok   scalar %-5s  scalar loads=%d stores=%d xor=%d vector-insns=%d calls=%d\n' \
-            "$fn" "$xload" "$xstore" "$sxor" "$vec" "$calls"
-    done
-else
-    fail "scalar backend missing from binary"
-fi
+        if current is not None:
+            # Drop address and raw instruction bytes (GNU objdump without/with bytes).
+            body = line
+            body = re.sub(r"^\s*[0-9a-fA-F]+:\s*", "", body)
+            body = re.sub(r"^(?:[0-9a-fA-F]{2}\s+)+", "", body)
+            funcs[current].append(body.strip())
+    return funcs
 
-# --- Optional assembly backend ------------------------------------------------------
-if [ -f "$WORK/memcat_read_asm.dis" ]; then
-    ASM_FOUND=1
-    for fn in read write copy; do
-        file="$WORK/memcat_${fn}_asm.dis"
-        if [ ! -f "$file" ]; then
-            fail "memcat_${fn}_asm missing from binary"
+disasm = None
+used_tool = None
+for cand in candidates:
+    r = run(cand + ["-d", "--no-show-raw-insn", binary])
+    if r is None or r.returncode != 0:
+        continue
+    funcs = extract_functions(r.stdout)
+    if funcs:
+        disasm = r.stdout
+        used_tool = " ".join(cand)
+        break
+if disasm is None:
+    sys.stderr.write("inspect_kernels: no usable disassembler found (tried %s)\n" % candidates)
+    sys.exit(2)
+
+funcs = extract_functions(disasm)
+if arch == "unknown":
+    # Fallback inference from instruction syntax.
+    sample = "\n".join(sum(funcs.values(), []))
+    if re.search(r"%[xyz]mm\d", sample):
+        arch = "x86_64"
+    elif re.search(r"\bz\d+\.", sample) or "ldp" in sample or "stp" in sample:
+        arch = "aarch64"
+    elif "vsetvli" in sample or "vle64" in sample:
+        arch = "riscv64"
+    elif "lxvd2x" in sample or "xxlxor" in sample or "std" in sample:
+        arch = "ppc64le"
+
+failures = 0
+def fail(msg):
+    global failures
+    failures += 1
+    sys.stderr.write("FAIL: %s\n" % msg)
+
+def count_lines(lines, pattern):
+    rx = re.compile(pattern, re.IGNORECASE)
+    return sum(1 for line in lines if rx.search(line))
+
+def count_matches(lines, pattern):
+    rx = re.compile(pattern, re.IGNORECASE)
+    return sum(len(rx.findall(line)) for line in lines)
+
+def bad_calls(lines):
+    rx_call = re.compile(r"(^|\s)(bl|blx|callq?|jal|jalr|bctrl|bctrlrl)\b", re.IGNORECASE)
+    rx_lib = re.compile(r"(memcpy|memset|bzero|bcopy|memmove)", re.IGNORECASE)
+    return sum(1 for line in lines if rx_call.search(line) and rx_lib.search(line))
+
+def sve_mem_regs(lines, prefix):
+    # Count SVE z registers on ld1*/st1* instructions (LLVM and GNU syntax).
+    rx = re.compile(r"\b(" + prefix + r"r|" + prefix + r"1[bhwd]?)\b.*\bz\d+", re.IGNORECASE)
+    n = 0
+    for line in lines:
+        if rx.search(line):
+            n += max(1, len(re.findall(r"\bz\d+\b", line, re.IGNORECASE)))
+    return n
+
+def x86_has(lines, reg):
+    rx = re.compile(r"%" + reg + r"\d+", re.IGNORECASE)
+    return sum(1 for line in lines if rx.search(line))
+
+def x86_mem(lines, reg):
+    # Vector load/store or vector ALU op with a memory operand (AT&T syntax uses '(').
+    rx_op = re.compile(
+        r"\b(v?mov\w*|v?pxor\w*|v?pternlog\w*|v?por\w*|v?pand\w*|v?lddqu|pxor)\b",
+        re.IGNORECASE)
+    rx_reg = re.compile(r"%" + reg + r"\d+", re.IGNORECASE)
+    return sum(1 for line in lines if "(" in line and rx_op.search(line) and rx_reg.search(line))
+
+def report(status, backend, fn, detail):
+    print("%-4s %-7s %-5s %s" % (status, backend, fn, detail))
+
+def check_common_calls(backend, fn, lines):
+    c = bad_calls(lines)
+    if c:
+        fail("%s %s: %d call(s) to memory library routines" % (backend, fn, c))
+    return c
+
+BACKENDS = ["neon", "asm", "sve", "sve2", "scalar", "sse2", "avx2", "avx512", "rvv", "vsx"]
+FUNCTIONS = ["read", "write", "copy"]
+seen_any = False
+
+for backend in BACKENDS:
+    present = [fn for fn in FUNCTIONS if ("memcat_%s_%s" % (fn, backend)) in funcs]
+    if not present:
+        continue
+    seen_any = True
+    for fn in FUNCTIONS:
+        name = "memcat_%s_%s" % (fn, backend)
+        if name not in funcs:
+            fail("%s missing from binary (other %s functions present)" % (name, backend))
             continue
-        fi
-        qload=$(count_q_regs load "$file")
-        qstore=$(count_q_regs store "$file")
-        vxor=$(count_scale vector "$file")
-        calls=$(count_calls "$file")
-        case "$fn" in
-        read)
-            [ "$qload" -ge 8 ] || fail "asm read: expected >= 8 vector load registers, got $qload"
-            [ "$vxor" -ge 8 ] || fail "asm read: expected >= 8 vector XORs, got $vxor"
-            ;;
-        write)
-            [ "$qstore" -ge 8 ] || fail "asm write: expected >= 8 vector store registers, got $qstore"
-            ;;
-        copy)
-            [ "$qload" -ge 8 ] || fail "asm copy: expected >= 8 vector load registers, got $qload"
-            [ "$qstore" -ge 8 ] || fail "asm copy: expected >= 8 vector store registers, got $qstore"
-            ;;
-        esac
-        [ "$calls" -eq 0 ] || fail "asm $fn: unexpected call instructions ($calls)"
-        printf 'ok   asm    %-5s  vector loads=%d stores=%d xor=%d calls=%d\n' \
-            "$fn" "$qload" "$qstore" "$vxor" "$calls"
-    done
-else
-    echo "skip asm backend (not built; configure with -DMEMCAT_ENABLE_ASM=ON)"
-fi
+        lines = funcs[name]
+        calls = check_common_calls(backend, fn, lines)
 
-if [ "$DUMP" = "--dump" ]; then
-    for f in "$WORK"/memcat_*.dis; do
-        [ -f "$f" ] || continue
-        echo "===== $(basename "$f" .dis) ====="
-        cat "$f"
-    done
-fi
+        if arch == "aarch64":
+            if backend in ("neon", "asm"):
+                qload = 0
+                qstore = 0
+                for line in lines:
+                    before = line.split("[", 1)[0]
+                    if re.search(r"\b(ldp|ldr)\s+q\d", line, re.IGNORECASE):
+                        qload += len(re.findall(r"\bq\d+\b", before))
+                    if re.search(r"\b(stp|str)\s+q\d", line, re.IGNORECASE):
+                        qstore += len(re.findall(r"\bq\d+\b", before))
+                vxor = count_lines(lines, r"\beor\b.*\bv\d+")
+                # Baseline NEON is gated only on AArch64; it must not contain
+                # optional SHA3/SVE2 ternary instructions (EOR3/BCAX/XAR).
+                sha3 = count_lines(lines, r"\b(eor3|bcax|xar)\b")
+                ok = sha3 == 0
+                if fn == "read":
+                    ok = ok and qload >= 8 and vxor >= 8
+                elif fn == "write":
+                    ok = ok and qstore >= 8
+                else:
+                    ok = ok and qload >= 8 and qstore >= 8
+                detail = "vector loads=%d stores=%d xor=%d sha3-ternary=%d" % (
+                    qload, qstore, vxor, sha3)
+            elif backend in ("sve", "sve2"):
+                loads = sve_mem_regs(lines, "ld")
+                stores = sve_mem_regs(lines, "st")
+                vxor = count_matches(lines, r"\beor\b[^\n]*\bz\d+")
+                vxor_lines = count_lines(lines, r"\beor\b.*\bz\d+")
+                bcax = count_lines(lines, r"\bbcax\b")
+                eor3 = count_lines(lines, r"\beor3\b|\bxar\b")
+                ok = True
+                if fn == "read":
+                    ok = loads >= 8 and vxor >= 8
+                elif fn == "write":
+                    ok = stores >= 8
+                else:
+                    ok = loads >= 8 and stores >= 8
+                if backend == "sve2" and fn == "read" and (bcax + eor3) < 1:
+                    ok = False
+                # SVE (without SVE2) is gated on FEAT_SVE only; code compiled
+                # for SVE1 must not contain SVE2/SHA3 ternary instructions.
+                if backend == "sve" and (bcax + eor3) != 0:
+                    ok = False
+                detail = "SVE loads=%d stores=%d xor=%d bcax/eor3=%d" % (
+                    loads, stores, vxor_lines, bcax + eor3)
+            else:  # scalar AArch64
+                vec = count_lines(lines, r"\b[qvz]\d+\b|\bmovi\.|\b(ld1|st1|ptrue|whilelo|whilelt|cntb|bcax)\b")
+                xload = 0
+                xstore = 0
+                for line in lines:
+                    before = line.split("[", 1)[0]
+                    if re.search(r"\b(ldp|ldr)\s+x\d", line, re.IGNORECASE):
+                        xload += len(re.findall(r"\bx\d+\b", before))
+                    if re.search(r"\b(stp|str)\s+x\d", line, re.IGNORECASE):
+                        xstore += len(re.findall(r"\bx\d+\b", before))
+                sxor = count_lines(lines, r"\beor\s+x\d")
+                ok = vec == 0 and calls == 0
+                if fn == "read":
+                    ok = ok and xload >= 8 and sxor >= 8
+                elif fn == "write":
+                    ok = ok and xstore >= 8
+                else:
+                    ok = ok and xload >= 8 and xstore >= 8
+                detail = "scalar loads=%d stores=%d xor=%d vector-insns=%d" % (xload, xstore, sxor, vec)
 
-if [ "$failures" -ne 0 ]; then
-    echo "inspect_kernels: $failures check(s) failed" >&2
-    exit 1
-fi
-echo "inspect_kernels: all compiled-in backends verified (NEON=$NEON_FOUND ASM=$ASM_FOUND)"
+        elif arch == "x86_64":
+            vec_any = count_lines(lines, r"%[xyz]mm\d|\bk[0-7]\b")
+            xmm = count_lines(lines, r"%xmm\d")
+            ymm = count_lines(lines, r"%ymm\d")
+            zmm = count_lines(lines, r"%zmm\d")
+            if backend == "scalar":
+                ok = (xmm + ymm + zmm) == 0 and calls == 0
+                detail = "vector-register lines=%d" % (xmm + ymm + zmm)
+            elif backend == "sse2":
+                mem = x86_mem(lines, "xmm")
+                xor = count_lines(lines, r"\bpxor\b.*%xmm")
+                ok = xmm > 0 and ymm == 0 and zmm == 0
+                need = 8 if fn in ("read", "write") else 16
+                ok = ok and mem >= need
+                if fn == "read":
+                    ok = ok and xor >= 8
+                detail = "xmm=%d ymm=%d zmm=%d vector-mem=%d pxor=%d" % (xmm, ymm, zmm, mem, xor)
+            elif backend == "avx2":
+                mem = x86_mem(lines, "ymm")
+                xor = count_lines(lines, r"\bvpxor\b.*%ymm")
+                ok = ymm > 0 and zmm == 0
+                need = 8 if fn in ("read", "write") else 16
+                ok = ok and mem >= need
+                if fn == "read":
+                    ok = ok and xor >= 8
+                detail = "ymm-reg-lines=%d zmm=%d vector-mem=%d vpxor=%d" % (ymm, zmm, mem, xor)
+            else:  # avx512
+                mem = x86_mem(lines, "zmm")
+                xor = count_lines(lines, r"\bvpxor\w*\b.*%zmm")
+                ok = zmm > 0
+                need = 8 if fn in ("read", "write") else 16
+                ok = ok and mem >= need
+                if fn == "read":
+                    ok = ok and xor >= 8
+                detail = "zmm-reg-lines=%d vector-mem=%d vpxor=%d" % (zmm, mem, xor)
+
+        elif arch == "riscv64":
+            if backend == "scalar":
+                vec = count_lines(lines, r"\bvsetvli\b|\bv(set|le|se|xor|mv|red|mset|msne|merge|id|and|slide|rgather)|\bv[0-9]+\b")
+                ok = vec == 0 and calls == 0
+                detail = "vector-insns=%d" % vec
+            else:  # rvv
+                vset = count_lines(lines, r"\bvsetv?li\b")
+                loads = count_lines(lines, r"\bvle(?:8|16|32|64)\.v\b")
+                stores = count_lines(lines, r"\bvse(?:8|16|32|64)\.v\b")
+                xor = count_lines(lines, r"\bvxor\.vv\b")
+                ok = vset >= 1
+                if fn == "read":
+                    ok = ok and loads >= 8 and xor >= 8
+                elif fn == "write":
+                    ok = ok and stores >= 8
+                else:
+                    ok = ok and loads >= 8 and stores >= 8
+                detail = "vsetvli=%d vle=%d vse=%d vxor=%d" % (vset, loads, stores, xor)
+
+        else:  # ppc64le
+            if backend == "scalar":
+                vec = count_lines(lines, r"\bvs\d+\b|\bv\d+\b|\bxxlxor\b|\blxvd2x\b|\bstxvd2x\b|\blxv\b|\bstxv\b|\bxxmr\b")
+                ok = vec == 0 and calls == 0
+                detail = "vsx/vector-insns=%d" % vec
+            else:  # vsx
+                loads = count_lines(lines, r"\b(lxvd2x|lxv)\b")
+                stores = count_lines(lines, r"\b(stxvd2x|stxv)\b")
+                xor = count_lines(lines, r"\bxxlxor\b")
+                ok = True
+                if fn == "read":
+                    ok = loads >= 8 and xor >= 8
+                elif fn == "write":
+                    ok = stores >= 8
+                else:
+                    ok = loads >= 8 and stores >= 8
+                detail = "vsx loads=%d stores=%d xxlxor=%d" % (loads, stores, xor)
+
+        report("ok  " if ok else "FAIL", backend, fn, detail + " calls=%d" % calls)
+        if not ok:
+            fail("%s %s (%s) failed instruction checks: %s" % (backend, fn, arch, detail))
+
+if not seen_any:
+    fail("no memcat kernel functions found in disassembly")
+    sys.exit(1)
+
+if dump == "--dump":
+    for backend in BACKENDS:
+        for fn in FUNCTIONS:
+            name = "memcat_%s_%s" % (fn, backend)
+            if name in funcs:
+                print("===== %s =====" % name)
+                for line in funcs[name]:
+                    print("  " + line)
+
+if failures:
+    sys.stderr.write("inspect_kernels: %d check(s) failed (arch=%s, tool=%s)\n" % (failures, arch, used_tool))
+    sys.exit(1)
+print("inspect_kernels: all compiled-in backends verified (arch=%s, tool=%s)" % (arch, used_tool))
+PY

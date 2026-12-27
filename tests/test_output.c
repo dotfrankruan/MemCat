@@ -85,7 +85,7 @@ static void test_bench_output(void)
             CHECK(strstr(text, "Per-thread performance") != NULL);
             CHECK(strstr(text, "Per-sample results") != NULL);
             CHECK(strstr(text, "effective application bandwidth") != NULL);
-            CHECK(strstr(text, "CLOCK_MONOTONIC_RAW") != NULL);
+            CHECK(strstr(text, env.timer_name) != NULL);
             CHECK(strstr(text, env.cpu_model) != NULL);
             CHECK(strstr(text, env.compiler) != NULL);
             CHECK(strstr(text, "strict CPU affinity") == NULL ||

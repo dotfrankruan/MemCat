@@ -43,7 +43,7 @@ static void test_chain_build_and_validate(void)
             CHECK(memcat_latency_validate_chain(buffer, nodes, cases[c].stride, start, err,
                                                 sizeof(err)));
         }
-        free(buffer);
+        memcat_aligned_free(buffer);
     }
 }
 
@@ -73,8 +73,8 @@ static void test_chain_determinism_and_corruption(void)
     CHECK(memcat_aligned_alloc(64, (size_t)size, (void **)&a) == 0);
     CHECK(memcat_aligned_alloc(64, (size_t)size, (void **)&b) == 0);
     if (a == NULL || b == NULL) {
-        free(a);
-        free(b);
+        memcat_aligned_free(a);
+        memcat_aligned_free(b);
         return;
     }
     uint64_t nodes_a = 0, start_a = 0, nodes_b = 0, start_b = 0;
@@ -104,8 +104,8 @@ static void test_chain_determinism_and_corruption(void)
     memcpy((void *)(uintptr_t)start_a, &outside, sizeof(outside));
     CHECK(!memcat_latency_validate_chain(a, nodes_a, stride, start_a, err, sizeof(err)));
 
-    free(a);
-    free(b);
+    memcat_aligned_free(a);
+    memcat_aligned_free(b);
 }
 
 static void test_chase_semantics(void)
@@ -137,7 +137,7 @@ static void test_chase_semantics(void)
                   steps[i], got, expected);
     }
     CHECK(memcat_latency_validate_chain(buffer, nodes, stride, start, err, sizeof(err)));
-    free(buffer);
+    memcat_aligned_free(buffer);
 }
 
 static void test_fixed_size_run(void)
@@ -312,6 +312,7 @@ static void test_scheduling(void)
     memcat_latency_config cfg;
     memcat_latency_result res;
     char err[256] = "";
+    (void)res;
 #if defined(__APPLE__)
     memcat_latency_config_init(&cfg);
     cfg.size_bytes = 4 * 1024;

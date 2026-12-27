@@ -7,6 +7,12 @@
 #if defined(__linux__)
 #include <errno.h>
 #include <sched.h>
+#elif defined(__FreeBSD__)
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/cpuset.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 static void test_environment(void)
@@ -105,6 +111,46 @@ static void test_affinity(void)
     }
     err[0] = '\0';
     CHECK(memcat_worker_apply_affinity(-1, &actual, err, sizeof(err)) != 0);
+    CHECK(err[0] != '\0');
+#elif defined(__FreeBSD__)
+    CHECK(memcat_platform_supports_affinity());
+    cpuset_t original;
+    CPU_ZERO(&original);
+    if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1, sizeof(original), &original) == 0) {
+        int chosen = -1;
+        for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+            if (CPU_ISSET((unsigned)cpu, &original)) {
+                chosen = cpu;
+                break;
+            }
+        }
+        if (chosen >= 0) {
+            err[0] = '\0';
+            int rc = memcat_worker_apply_affinity(chosen, &actual, err, sizeof(err));
+            CHECK_MSG(rc == 0, "affinity failed: %s", err);
+            CHECK(actual == chosen);
+        }
+        /* Restore the original affinity mask for the rest of the process. */
+        (void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1, sizeof(original),
+                                 &original);
+    }
+    err[0] = '\0';
+    CHECK(memcat_worker_apply_affinity(-1, &actual, err, sizeof(err)) != 0);
+    CHECK(err[0] != '\0');
+#elif defined(_WIN32)
+    CHECK(memcat_platform_supports_affinity());
+    DWORD_PTR saved = SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << 0);
+    if (saved != 0) {
+        err[0] = '\0';
+        int rc = memcat_worker_apply_affinity(0, &actual, err, sizeof(err));
+        CHECK_MSG(rc == 0, "affinity failed: %s", err);
+        CHECK(actual >= 0);
+        (void)SetThreadAffinityMask(GetCurrentThread(), saved);
+    }
+    err[0] = '\0';
+    actual = -2;
+    CHECK(memcat_worker_apply_affinity(64, &actual, err, sizeof(err)) != 0);
+    CHECK(actual == -1);
     CHECK(err[0] != '\0');
 #else
     CHECK(!memcat_platform_supports_affinity());

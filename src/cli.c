@@ -159,7 +159,7 @@ static void print_help(FILE *f, const char *topic)
           "  --kernel <name>      Backend selection. Names: auto, scalar, neon, asm, sve, sve2,\n"
           "                       sse2, avx2, avx512, rvv, vsx. Default auto (AArch64: NEON;\n"
           "                       x86-64: AVX2 then SSE2; RISC-V: RVV; POWER: VSX; else scalar).\n"
-          "                       auto deliberately never picks the widest ISA (SVE/SVE-512) as\n"
+          "                       auto deliberately never picks the widest ISA (SVE/SVE2/AVX-512) as\n"
           "                       a blanket default; use compare to check what is fastest here.\n"
           "                       Backends compiled for another architecture or unsupported by\n"
           "                       the CPU/OS are rejected with an explanation.\n"
