@@ -536,6 +536,39 @@ static void warn_oversubscription(unsigned threads, const memcat_env *env)
     }
 }
 
+static void warn_memory_pressure(long double total_bytes, const memcat_env *env)
+{
+    if (env->total_memory_bytes == 0 || total_bytes <= 0.0L) {
+        return;
+    }
+    long double limit = (long double)env->total_memory_bytes * 0.75L;
+    if (total_bytes > limit) {
+        char human[32];
+        char mem[32];
+        long double clamped = total_bytes > (long double)UINT64_MAX
+                                  ? (long double)UINT64_MAX
+                                  : total_bytes;
+        memcat_format_bytes((uint64_t)clamped, human, sizeof(human));
+        memcat_format_bytes(env->total_memory_bytes, mem, sizeof(mem));
+        fprintf(stderr,
+                "memcat: warning: total buffer allocation %s exceeds 75%% of OS-reported "
+                "physical memory %s; expect memory pressure, swapping, noisy results or "
+                "allocation failure.\n",
+                human, mem);
+    }
+}
+
+static long double bench_allocation_bytes(memcat_bench_mode mode, memcat_buffer_placement placement,
+                                          uint64_t size, unsigned threads)
+{
+    long double factor = mode == MEMCAT_BENCH_COPY ? 2.0L : 1.0L;
+    if (placement == MEMCAT_BUFFERS_SHARED) {
+        return (long double)size +
+               (mode == MEMCAT_BENCH_COPY ? (long double)size * (long double)threads : 0.0L);
+    }
+    return (long double)size * (long double)threads * factor;
+}
+
 static void warn_affinity_if_unsupported(cli_options *opts)
 {
     if (!opts->affinity_set || memcat_platform_supports_affinity()) {
@@ -618,6 +651,9 @@ static void run_bench_command(const char *cmd, memcat_bench_mode mode, const cli
         usage_die("%s", err);
     }
     warn_oversubscription(cfg.threads, env);
+    warn_memory_pressure(bench_allocation_bytes(cfg.mode, cfg.placement, cfg.size_bytes,
+                                                 cfg.threads),
+                         env);
 
     memcat_bench_result res;
     if (!memcat_bench_run(&cfg, &res, err, sizeof(err))) {
@@ -783,6 +819,11 @@ static void run_sweep_command(const cli_options *opts, cli_options *mutable_opts
     if (!memcat_sweep_validate(&cfg, err, sizeof(err))) {
         usage_die("%s", err);
     }
+    if (metric == MEMCAT_SWEEP_BANDWIDTH) {
+        warn_memory_pressure(bench_allocation_bytes(bench_mode, cfg.placement, cfg.max_size,
+                                                     cfg.threads),
+                             env);
+    }
 
     memcat_sweep_result res;
     if (!memcat_sweep_run(&cfg, &env->cache, &res, err, sizeof(err))) {
@@ -853,6 +894,9 @@ static void run_scale_command(const cli_options *opts, cli_options *mutable_opts
     if (!memcat_scale_validate(&cfg, err, sizeof(err))) {
         usage_die("%s", err);
     }
+    warn_memory_pressure(bench_allocation_bytes(mode, cfg.placement, cfg.size_bytes,
+                                                 counts[count - 1]),
+                         env);
 
     memcat_scale_result res;
     if (!memcat_scale_run(&cfg, &res, err, sizeof(err))) {

@@ -85,7 +85,7 @@ def validate_all(directory):
     assert cfg["threads"] == 2 and cfg["kernel"] == "scalar"
     assert cfg["size_bytes_per_thread"] == 1048576
     assert cfg["inner_iterations"] == 1 and cfg["repeats"] == 2 and cfg["warmup"] == 1
-    assert cfg["alignment_bytes"] == 64 and cfg["buffer_placement"] == "separate per worker"
+    assert cfg["alignment_bytes"] == 64 and cfg["buffer_placement"] == "separate buffer per worker"
     assert "10^9" in cfg["units"]["bandwidth_decimal"]
     assert "2^30" in cfg["units"]["bandwidth_binary"]
     assert cfg["units"]["latency"] == "ns"

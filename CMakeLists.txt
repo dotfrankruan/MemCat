@@ -161,4 +161,10 @@ if(MEMCAT_BUILD_TESTS AND BUILD_TESTING)
                      $<TARGET_FILE:memcat>
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_exports.py)
     set_tests_properties(cli_tests PROPERTIES TIMEOUT 180)
+
+    if(MEMCAT_ARCH_AARCH64)
+        add_test(NAME inspect_kernels
+                 COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/inspect_kernels.sh
+                         $<TARGET_FILE:memcat>)
+    endif()
 endif()

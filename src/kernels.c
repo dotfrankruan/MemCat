@@ -4,12 +4,16 @@
 
 #include <string.h>
 
+#if MEMCAT_HAVE_NEON
 static const char *const NEON_DESCRIPTION =
     "AArch64 NEON 128-bit intrinsics, 8x unrolled (128 B/iteration)";
+#endif
 static const char *const SCALAR_DESCRIPTION =
     "scalar 64-bit baseline, 8x unrolled (64 B/iteration), auto-vectorization disabled";
+#if MEMCAT_HAVE_ASM
 static const char *const ASM_DESCRIPTION =
     "hand-written AArch64 NEON assembly, 128 B/iteration using LDP/STP q pairs";
+#endif
 
 bool memcat_kernel_is_available(memcat_kernel_t kernel)
 {

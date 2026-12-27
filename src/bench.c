@@ -170,11 +170,15 @@ static void *worker_main(void *arg)
 
     uint64_t sink = 0;
     if (w->warmup_passes > 0) {
-        execute_passes(cfg, w->ops, w->buf_a, w->buf_b, w->warmup_passes, w->write_seed,
-                       &sink);
-    }
-    if (atomic_load_explicit(&w->gate->abort, memory_order_acquire) != 0) {
-        return NULL;
+        uint64_t remaining = w->warmup_passes;
+        while (remaining > 0) {
+            uint64_t chunk = remaining > 64 ? 64 : remaining;
+            execute_passes(cfg, w->ops, w->buf_a, w->buf_b, chunk, w->write_seed, &sink);
+            remaining -= chunk;
+            if (atomic_load_explicit(&w->gate->abort, memory_order_acquire) != 0) {
+                return NULL;
+            }
+        }
     }
 
     for (unsigned s = 0; s < cfg->repeats; s++) {
@@ -486,7 +490,15 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
 
     result->samples = (memcat_sample *)calloc(repeats, sizeof(memcat_sample));
     result->per_thread = (memcat_thread_result *)calloc(nthreads, sizeof(memcat_thread_result));
-    worker_slot *slots = (worker_slot *)calloc((size_t)repeats * nthreads, sizeof(worker_slot));
+    worker_slot *slots = NULL;
+    {
+        size_t slot_bytes = (size_t)repeats * nthreads * sizeof(worker_slot);
+        if (memcat_aligned_alloc(64, slot_bytes, (void **)&slots) != 0) {
+            slots = NULL;
+        } else {
+            memset(slots, 0, slot_bytes);
+        }
+    }
     uint8_t **buf_a = (uint8_t **)calloc(nthreads, sizeof(uint8_t *));
     uint8_t **buf_b = is_copy ? (uint8_t **)calloc(nthreads, sizeof(uint8_t *)) : NULL;
     worker_ctx *workers = (worker_ctx *)calloc(nthreads, sizeof(worker_ctx));

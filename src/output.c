@@ -417,15 +417,13 @@ void memcat_write_info_json(FILE *f, const memcat_env *env)
     "copied is counted once (copy is NOT doubled for read+write); physical DRAM "   \
     "traffic can differ"
 
-static void json_write_units(FILE *f, int depth, memcat_units_t table_units,
-                             bool trailing_comma)
+static void json_write_units(FILE *f, int depth, bool trailing_comma)
 {
     json_indent(f, depth);
     fputs("\"units\": {\n", f);
     json_kv_string(f, depth + 1, "bandwidth_decimal", "GB/s = 10^9 bytes/s", true);
     json_kv_string(f, depth + 1, "bandwidth_binary", "GiB/s = 2^30 bytes/s", true);
-    json_kv_string(f, depth + 1, "latency", "ns", true);
-    json_kv_string(f, depth + 1, "table_primary", primary_unit(table_units), false);
+    json_kv_string(f, depth + 1, "latency", "ns", false);
     json_indent(f, depth);
     fputs(trailing_comma ? "},\n" : "}\n", f);
 }
@@ -460,7 +458,7 @@ static void json_write_qos_affinity(FILE *f, int depth, memcat_qos_t qos, bool q
 }
 
 static void json_write_bench_config(FILE *f, const memcat_bench_result *r,
-                                    const memcat_env *env, memcat_units_t table_units)
+                                    const memcat_env *env)
 {
     (void)env;
     json_indent(f, 1);
@@ -476,7 +474,13 @@ static void json_write_bench_config(FILE *f, const memcat_bench_result *r,
     json_kv_u64(f, 2, "allocated_bytes_total", r->allocated_bytes_total, true);
     json_indent(f, 2);
     fputs("\"buffer_placement\": ", f);
-    json_string(f, r->placement == MEMCAT_BUFFERS_SHARED ? "shared source buffer" : "separate per worker");
+    if (r->placement == MEMCAT_BUFFERS_SHARED) {
+        json_string(f, r->mode == MEMCAT_BENCH_COPY
+                           ? "shared source buffer (private destination per worker)"
+                           : "shared source buffer");
+    } else {
+        json_string(f, "separate buffer per worker");
+    }
     fputs(",\n", f);
     json_kv_u64(f, 2, "alignment_bytes", r->alignment, true);
     json_kv_u64(f, 2, "warmup", r->warmup, true);
@@ -492,7 +496,7 @@ static void json_write_bench_config(FILE *f, const memcat_bench_result *r,
     fprintf(f, "\"write_seed\": \"0x%016" PRIx64 "\",\n", r->write_seed);
     json_write_qos_affinity(f, 2, r->qos, r->qos_applied, r->affinity_requested,
                             r->affinity_applied, r->affinity_cpus, r->affinity_cpu_count);
-    json_write_units(f, 2, table_units, false);
+    json_write_units(f, 2, false);
     json_indent(f, 1);
     fputs("},\n", f);
 }
@@ -618,7 +622,7 @@ void memcat_write_bench_json(FILE *f, const memcat_bench_result *r, const memcat
     write_timestamp_utc(f);
     fputs("\",\n", f);
     json_write_environment(f, env, 1, true);
-    json_write_bench_config(f, r, env, MEMCAT_UNITS_GB);
+    json_write_bench_config(f, r, env);
     fputs("  \"results\": {\n", f);
     json_kv_string(f, 2, "bytes_basis", MEMCAT_BYTES_BASIS_TEXT, true);
     json_kv_u64(f, 2, "bytes_per_worker_per_sample", r->bytes_per_worker_sample, true);
@@ -1419,8 +1423,11 @@ void memcat_write_scale_json(FILE *f, const memcat_scale_result *r, const memcat
     }
     json_kv_u64(f, 2, "alignment_bytes", r->alignment, true);
     json_kv_string(f, 2, "buffer_placement",
-                   r->placement == MEMCAT_BUFFERS_SHARED ? "shared source buffer"
-                                                         : "separate buffer per worker",
+                   r->placement == MEMCAT_BUFFERS_SHARED
+                       ? (r->mode == MEMCAT_BENCH_COPY
+                              ? "shared source buffer (private destination per worker)"
+                              : "shared source buffer")
+                       : "separate buffer per worker",
                    true);
     json_kv_string(f, 2, "bytes_basis", MEMCAT_BYTES_BASIS_TEXT, true);
     if (first != NULL) {
@@ -1433,7 +1440,7 @@ void memcat_write_scale_json(FILE *f, const memcat_scale_result *r, const memcat
         json_indent(f, 2);
         fputs("\"affinity\": null,\n", f);
     }
-    json_write_units(f, 2, MEMCAT_UNITS_GB, false);
+    json_write_units(f, 2, false);
     json_indent(f, 1);
     fputs("},\n", f);
 

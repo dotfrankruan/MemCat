@@ -28,6 +28,22 @@ static inline void store_u64(uint8_t *p, uint64_t value)
     __builtin_memcpy(p, &value, sizeof(value));
 }
 
+/*
+ * Zero-instruction opaque barrier.  LLVM's AArch64 backend merges adjacent
+ * 64-bit loads and stores in a pure copy loop into 128-bit NEON pairs even
+ * when loop/SLP vectorization is disabled.  Tying each loaded word to a GPR
+ * with an empty inline-asm constraint prevents that widening, so the scalar
+ * baseline really executes 64-bit LDP/STP pairs.  No machine instruction is
+ * added inside the loop.
+ */
+static inline uint64_t scalar_opaque_u64(uint64_t value)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : "+r"(value));
+#endif
+    return value;
+}
+
 uint64_t memcat_read_scalar(const void *buf, size_t size)
 {
     const uint8_t *p = (const uint8_t *)buf;
@@ -112,14 +128,14 @@ uint64_t memcat_copy_scalar(void *dst, const void *src, size_t size)
     size_t remaining = size;
 
     while (remaining >= 64) {
-        uint64_t v0 = load_u64(s + 0);
-        uint64_t v1 = load_u64(s + 8);
-        uint64_t v2 = load_u64(s + 16);
-        uint64_t v3 = load_u64(s + 24);
-        uint64_t v4 = load_u64(s + 32);
-        uint64_t v5 = load_u64(s + 40);
-        uint64_t v6 = load_u64(s + 48);
-        uint64_t v7 = load_u64(s + 56);
+        uint64_t v0 = scalar_opaque_u64(load_u64(s + 0));
+        uint64_t v1 = scalar_opaque_u64(load_u64(s + 8));
+        uint64_t v2 = scalar_opaque_u64(load_u64(s + 16));
+        uint64_t v3 = scalar_opaque_u64(load_u64(s + 24));
+        uint64_t v4 = scalar_opaque_u64(load_u64(s + 32));
+        uint64_t v5 = scalar_opaque_u64(load_u64(s + 40));
+        uint64_t v6 = scalar_opaque_u64(load_u64(s + 48));
+        uint64_t v7 = scalar_opaque_u64(load_u64(s + 56));
         store_u64(d + 0, v0);
         store_u64(d + 8, v1);
         store_u64(d + 16, v2);
