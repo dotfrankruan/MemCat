@@ -593,14 +593,22 @@ Test suite:
 | `cli_tests` | end-to-end CLI: help/version, error exit codes, all commands, exports, stdout modes, platform-specific QoS/affinity, optional asm build, plus `tests/validate_exports.py` deep cross-validation of JSON/CSV numbers |
 | `inspect_kernels` | generated-assembly checks on AArch64 builds (`scripts/inspect_kernels.sh`) |
 
-GitHub Actions (`.github/workflows/ci.yml`) runs:
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull
+request:
 
-* macOS arm64 (`macos-latest`) with Apple Clang, assembly backend ON and OFF.
 * Linux arm64 (`ubuntu-24.04-arm`) with GCC and Clang, assembly backend ON,
   and GCC with it OFF.
 * Linux x86-64 scalar fallback with GCC and Clang (portability and scalar
   baseline checks).
 * Linux arm64 Clang ASan + UBSan build with all tests.
+
+The workflow also defines the macOS arm64 job (`macos-15`, Apple Clang,
+assembly backend ON and OFF, CLI smoke test and generated-assembly
+inspection). It runs on `workflow_dispatch` (`gh workflow run CI --ref main`)
+because GitHub-hosted macOS runners can be capacity-constrained; on ordinary
+push/PR runs it is skipped so runner queueing does not block CI. The same
+macOS build and all tests were verified locally on Apple M5 (see
+[`docs/asm-inspection.md`](docs/asm-inspection.md)).
 
 ## Project structure
 

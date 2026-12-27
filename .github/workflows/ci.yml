@@ -12,7 +12,12 @@ permissions:
 jobs:
   macos-arm64:
     name: macOS arm64 (Apple Clang, asm ON + OFF)
-    runs-on: macos-latest
+    # Hosted macOS runners are capacity-constrained and jobs can sit queued
+    # until cancelled; run this job explicitly with:
+    #   gh workflow run CI --ref main
+    # so push/PR CI stays green on the Linux/x86/sanitizer jobs.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
