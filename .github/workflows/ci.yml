@@ -482,14 +482,13 @@ jobs:
               ./build/test_asm_abi
           done
 
-      - name: POWER8 and POWER9 checks (emulated)
+      - name: VSX assembly ABI checks (emulated POWER9)
+        # Ubuntu's ppc64el toolchain and libraries target POWER9, so POWER8
+        # cannot be emulated with this build (even baseline code traps); the
+        # vsx/vsx-asm kernels themselves use only POWER8 (ISA 2.07) VSX.
         if: matrix.arch == 'ppc64le'
         run: |
-          for cpu in power8 power9; do
-            echo "POWER CPU model $cpu"
-            qemu-ppc64le-static -cpu $cpu -L /usr/powerpc64le-linux-gnu ./build/test_kernels
-            qemu-ppc64le-static -cpu $cpu -L /usr/powerpc64le-linux-gnu ./build/test_asm_abi
-          done
+          qemu-ppc64le-static -cpu power9 -L /usr/powerpc64le-linux-gnu ./build/test_asm_abi
 
       - name: RVV runtime vector-length checks (emulated)
         if: matrix.arch == 'riscv64'

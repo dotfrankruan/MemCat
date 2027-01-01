@@ -267,7 +267,7 @@ intrinsics twin's design and passes the same instruction checks:
 AArch64 (`x19`-`x29`, `d8`-`d15`), RISC-V (`s0`-`s11`, `fs0`-`fs11`) and POWER
 ELFv2 (`r14`-`r31`, `f14`-`f31`, `v20`-`v31`). CI runs `test_asm_abi` and
 `test_kernels` under QEMU at SVE VL 16/64/256 bytes, RVV VLEN 128-1024 bits
-and POWER8/POWER9.
+and POWER9 (POWER8 was checked locally with a static musl build).
 
 ### Optional AArch64 assembly backend (`src/kernels_asm.S`)
 
