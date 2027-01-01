@@ -86,7 +86,7 @@ per-OS validation matrix (native, emulated, compile-only, untested) and
 
 ## Building
 
-Requirements: CMake ≥ 3.16, a C17 compiler (GCC/Clang; Apple Clang on macOS;
+Requirements: CMake ≥ 3.21, a C17 compiler (GCC/Clang; Apple Clang on macOS;
 MSVC/clang-cl or MinGW on Windows), threads, and optionally `python3` for the
 optional assembly-inspection test/script (not a runtime dependency).
 
@@ -110,6 +110,12 @@ Options:
 | `MEMCAT_WARNINGS_AS_ERRORS` | `OFF` | Add `-Werror` (GCC/Clang) or `/WX` (MSVC). CI enables this. |
 | `MEMCAT_NATIVE_ARCH` | `OFF` | Add `-mtune=native` (when supported) for local scheduling tuning; never enables optional ISA extensions for the whole executable, so per-backend ISA isolation is preserved. |
 | `MEMCAT_COMPILE_ONLY` | `OFF` | Build only the `memcat_core` static library (no executable/tests) for compile-only cross validation with sysroots. |
+| `MEMCAT_REQUIRE_BACKENDS` | empty | Semicolon-separated backends that must be compiled (e.g. `sse2;avx2;avx512`); configuration fails if a probe drops one. CI sets this per job. |
+
+`cmake --install build` installs the `memcat` executable and the README,
+LICENSE and CHANGELOG. Global ISA flags such as `-mavx2` in `CMAKE_C_FLAGS`
+are rejected at configure time on x86-64 (and warned about on AArch64/RISC-V)
+because they would leak optional instructions into the baseline code.
 
 Each backend is probed with `check_c_source_compiles` using its own flag set.
 If the probe fails, the backend is reported as not compiled (with a reason in
@@ -499,7 +505,7 @@ Test suite:
 | Test | Coverage |
 | --- | --- |
 | `test_util` | size/number/list parsers, suffix rules, formatting, kernel enum/aliases, GB/s↔GiB/s, statistics |
-| `test_kernels` | every runtime-supported backend over 32 sizes × 10 unaligned offsets: read checksum vs scalar reference, write pattern + canaries, copy + canaries, cross-backend checksum agreement; status/selection/rejection matrix, vector-length reporting, cross-arch rejection |
+| `test_kernels` | every runtime-supported backend over 32 sizes × 11 offsets (aligned and misaligned): read checksum vs scalar reference, write pattern + canaries, copy + canaries, cross-backend checksum agreement; status/selection/rejection matrix, vector-length reporting, cross-arch rejection |
 | `test_platform` | environment collection, monotonic clock, QoS behavior per platform, affinity pinning/restore or unsupported errors, backend flags consistent with build |
 | `test_bench` | harness invariants for read/write/copy, separate/shared buffers, fixed-size/fixed-duration, inner iterations, warm-up time + sample-duration floor, validation errors, QoS/affinity runs |
 | `test_latency` | chain build/validation, deterministic offsets, chase semantics, non-multiple sizes, fixed-size/duration, warm-up/sample floor, latency scheduling (macOS QoS / Linux affinity / validation) |

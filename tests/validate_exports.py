@@ -19,7 +19,16 @@ def load(directory, name):
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()
     assert text.lstrip().startswith("{"), f"{name}: JSON does not start with '{{'"
-    return json.loads(text)
+    return json.loads(text, parse_constant=reject_constant(name))
+
+
+def reject_constant(name):
+    """json.loads accepts NaN/Infinity by default; strict JSON does not."""
+
+    def reject(token):
+        raise AssertionError(f"{name}: invalid JSON constant {token!r}")
+
+    return reject
 
 
 def load_csv(directory, name):
@@ -38,6 +47,10 @@ def check_env(doc, name):
     env = doc["environment"]
     for key in ("arch", "os", "cpu_model", "compiler", "build_type", "timer"):
         assert isinstance(env[key], str) and env[key], f"{name}: empty environment.{key}"
+    res = env["timer_resolution_ns"]
+    assert res is None or (isinstance(res, int) and res >= 1), (
+        f"{name}: bad environment.timer_resolution_ns {res!r}"
+    )
     assert env["cores"]["logical"] >= 1
     assert env["page_size_bytes"] >= 1024
     assert env["cache"]["line_size_bytes"] >= 16
@@ -434,6 +447,10 @@ def validate_all(directory):
                 assert "mean" in e["per_thread"][0]["elapsed_ms"]
                 # checksum consistency with scalar
                 assert e["checksum"] == scalar["checksum"]
+                if expected_mode == "read":
+                    # The read sink of non-zero data must not cancel to zero
+                    # (compare.json uses repeats=2, an even pass count).
+                    assert int(e["checksum"], 16) != 0, f"{name}: zero read checksum"
             else:
                 assert not e["available"]
                 assert isinstance(e["skip_reason"], str) and e["skip_reason"]

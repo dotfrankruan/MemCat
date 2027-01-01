@@ -10,10 +10,9 @@
 
 static char *slurp(FILE *f)
 {
-    if (fflush(f) != 0) {
+    if (fflush(f) != 0 || fseek(f, 0, SEEK_SET) != 0) {
         return NULL;
     }
-    rewind(f);
     size_t cap = 4096;
     size_t len = 0;
     char *buf = (char *)malloc(cap);
@@ -375,6 +374,26 @@ static void test_escaping_and_info(void)
             CHECK(strstr(text, "\"command\": \"info\"") != NULL);
             CHECK(strstr(text, "\"cpu_model\": \"CPU \\\"X\\\"\\n\\\\path, rev 2\"") != NULL);
             CHECK(strstr(text, "\"environment\"") != NULL);
+            CHECK(strstr(text, "\"timer_resolution_ns\": ") != NULL);
+            free(text);
+        }
+        fclose(f);
+    }
+
+    /* Every control character below 0x20 is escaped. */
+    snprintf(env.cpu_model, sizeof(env.cpu_model), "a\x01" "b\x1f" "c\td\re\bf\fg");
+    f = tmpfile();
+    CHECK(f != NULL);
+    if (f != NULL) {
+        memcat_write_info_json(f, &env);
+        char *text = slurp(f);
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(strstr(text, "\"cpu_model\": \"a\\u0001b\\u001fc\\td\\re\\bf\\fg\"") != NULL);
+            for (const char *q = text; *q != '\0'; q++) {
+                CHECK_MSG((unsigned char)*q >= 0x20 || *q == '\n',
+                          "raw control character 0x%02x in JSON", (unsigned)(unsigned char)*q);
+            }
             free(text);
         }
         fclose(f);
@@ -411,6 +430,27 @@ static void test_escaping_and_info(void)
         CHECK(text != NULL);
         if (text != NULL) {
             CHECK(strstr(text, "\"CPU \"\"X\"\", rev 2\"") != NULL);
+            free(text);
+        }
+        fclose(f);
+    }
+
+    /* Non-finite statistics are exported as JSON null, never NaN/Infinity. */
+    res.aggregate_gbps.median = NAN;
+    res.aggregate_gbps.max = INFINITY;
+    res.aggregate_gbps.min = -INFINITY;
+    f = tmpfile();
+    if (f != NULL) {
+        memcat_write_bench_json(f, &res, &env);
+        char *text = slurp(f);
+        CHECK(text != NULL);
+        if (text != NULL) {
+            CHECK(strstr(text, "\"median\": null, \"min\": null, \"max\": null") != NULL);
+            const char *bad[] = { ": nan", ": -nan", ": NaN", ": inf", ": -inf", ": Infinity",
+                                  ": -Infinity" };
+            for (size_t b = 0; b < sizeof(bad) / sizeof(bad[0]); b++) {
+                CHECK_MSG(strstr(text, bad[b]) == NULL, "non-finite value '%s' in JSON", bad[b]);
+            }
             free(text);
         }
         fclose(f);

@@ -8,7 +8,11 @@ static const size_t TEST_SIZES[] = {
     0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 96, 127,
     128, 129, 255, 256, 257, 1000, 1023, 1024, 4095, 4096, 4097, 65536, 65537,
 };
-static const size_t TEST_OFFSETS[] = { 0, 1, 2, 3, 5, 7, 8, 13, 15, 16 };
+/* Offsets from a 64-byte-aligned base.  Write/copy tests add WRITE_GUARD, so
+ * both 8-byte-aligned (0, 8, 16, 64) and misaligned destinations are covered;
+ * some backends (RVV) only take their vector path for aligned pointers. */
+static const size_t TEST_OFFSETS[] = { 0, 1, 2, 3, 5, 7, 8, 13, 15, 16, 64 };
+#define WRITE_GUARD 8u /* canary bytes before each write/copy destination */
 
 static uint64_t ref_read_words(const uint8_t *p, size_t n)
 {
@@ -100,7 +104,7 @@ static void test_write(const kernel_entry *k, uint8_t *buf, size_t cap)
     for (size_t si = 0; si < sizeof(TEST_SIZES) / sizeof(TEST_SIZES[0]); si++) {
         size_t size = TEST_SIZES[si];
         for (size_t oi = 0; oi < sizeof(TEST_OFFSETS) / sizeof(TEST_OFFSETS[0]); oi++) {
-            size_t offset = 4 + TEST_OFFSETS[oi];
+            size_t offset = WRITE_GUARD + TEST_OFFSETS[oi];
             if (offset + size + 4 > cap) {
                 continue;
             }
@@ -134,7 +138,7 @@ static void test_copy(const kernel_entry *k, const uint8_t *src, uint8_t *dst,
     for (size_t si = 0; si < sizeof(TEST_SIZES) / sizeof(TEST_SIZES[0]); si++) {
         size_t size = TEST_SIZES[si];
         for (size_t oi = 0; oi < sizeof(TEST_OFFSETS) / sizeof(TEST_OFFSETS[0]); oi++) {
-            size_t offset = 4 + TEST_OFFSETS[oi];
+            size_t offset = WRITE_GUARD + TEST_OFFSETS[oi];
             if (offset + size + 4 > cap) {
                 continue;
             }
@@ -209,8 +213,10 @@ static void test_selection(void)
             CHECK(st.reason[0] == '\0');
             CHECK(memcat_kernel_is_available(st.id));
             err[0] = '\0';
-            CHECK(memcat_kernels_select(st.id, &ops, err, sizeof(err)));
-            CHECK(strcmp(ops.name, st.name) == 0);
+            const bool selected = memcat_kernels_select(st.id, &ops, err, sizeof(err));
+            CHECK(selected);
+            CHECK(selected && ops.name != NULL && st.name != NULL &&
+                  strcmp(ops.name, st.name) == 0);
             if (st.id == MEMCAT_KERNEL_SVE || st.id == MEMCAT_KERNEL_SVE2) {
                 CHECK(st.vector_length_bytes >= 16 && (st.vector_length_bytes % 16) == 0);
             }

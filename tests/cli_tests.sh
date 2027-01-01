@@ -14,13 +14,29 @@ fail() {
     exit 1
 }
 
+# expect_exit <code> <description> <command...>: the command must exit with
+# <code> and print an error message on stderr.
+expect_exit() {
+    want=$1
+    desc=$2
+    shift 2
+    rc=0
+    "$@" >"$TMP/out" 2>"$TMP/err" || rc=$?
+    [ "$rc" -eq "$want" ] || fail "$desc: expected exit $want, got $rc"
+    [ -s "$TMP/err" ] || fail "$desc: expected an error message on stderr"
+}
+
+# Usage errors exit 2; runtime errors (allocation, I/O, OS calls) exit 1.
 expect_fail() {
     desc=$1
     shift
-    if "$@" >"$TMP/out" 2>"$TMP/err"; then
-        fail "$desc: expected non-zero exit"
-    fi
-    [ -s "$TMP/err" ] || fail "$desc: expected an error message on stderr"
+    expect_exit 2 "$desc" "$@"
+}
+
+expect_runtime_fail() {
+    desc=$1
+    shift
+    expect_exit 1 "$desc" "$@"
 }
 
 # --- version / help -----------------------------------------------------------------
@@ -83,6 +99,68 @@ expect_fail "scale sample option" "$BIN" scale --sample-time 0.1
 expect_fail "sweep min-sample-bytes latency" "$BIN" sweep --mode latency --min 4K --max 8K --min-sample-bytes 1M
 expect_fail "sweep min-sample-accesses bandwidth" "$BIN" sweep --min 4K --max 8K --min-sample-accesses 1000
 expect_fail "sweep bad sample-time" "$BIN" sweep --min 4K --max 8K --sample-time=-1
+
+expect_fail "help unknown topic" "$BIN" help bogus
+expect_fail "misaligned latency stride" "$BIN" latency --size 4K --stride 12
+expect_fail "misaligned sweep stride" "$BIN" sweep --mode latency --min 4K --max 8K --stride 12
+expect_fail "sweep passes limit" "$BIN" sweep --mode latency --min 64 --max 128 --stride 64 \
+    --min-sample-accesses 2000000000
+grep -q "min-sample-accesses" "$TMP/err" || fail "sweep passes limit message"
+expect_fail "seed without hex digits" "$BIN" latency --size 64K --seed 0x
+
+# --- output file safety -------------------------------------------------------------
+# A failed command must leave an existing report untouched and no temp files.
+echo precious >"$TMP/keep.json"
+echo precious >"$TMP/keep.csv"
+expect_fail "usage error keeps json" "$BIN" read --json "$TMP/keep.json" --mode read
+expect_fail "usage error keeps csv" "$BIN" read --csv "$TMP/keep.csv" --align 3
+expect_runtime_fail "runtime error keeps json" "$BIN" read --size 4K --json "$TMP/keep.json" \
+    --csv "$TMP/no-such-dir/out.csv"
+[ "$(cat "$TMP/keep.json")" = precious ] || fail "existing JSON report was modified"
+[ "$(cat "$TMP/keep.csv")" = precious ] || fail "existing CSV report was modified"
+ls "$TMP" | grep -q "memcat-tmp" && fail "temporary export file left behind"
+# Aliased paths to the same file are rejected.
+expect_fail "aliased export paths" "$BIN" read --size 4K --json "$TMP/alias.json" \
+    --csv "$TMP/./alias.json"
+if ln "$TMP/keep.json" "$TMP/keep-link.json" 2>/dev/null; then
+    expect_fail "hard-linked export paths" "$BIN" read --size 4K --json "$TMP/keep.json" \
+        --csv "$TMP/keep-link.json"
+fi
+# A read-only report is not replaced (unless running as root).
+if [ "$(id -u 2>/dev/null || echo 0)" != 0 ]; then
+    echo readonly >"$TMP/ro.json"
+    chmod 444 "$TMP/ro.json"
+    expect_runtime_fail "read-only report" "$BIN" read --size 4K --json "$TMP/ro.json"
+    [ "$(cat "$TMP/ro.json")" = readonly ] || fail "read-only report was replaced"
+    chmod 644 "$TMP/ro.json"
+fi
+# A successful run replaces the existing report.
+"$BIN" read --size 64K --warmup 0 --json "$TMP/keep.json" >/dev/null 2>&1 ||
+    fail "overwrite existing report"
+grep -q '"command": "read"' "$TMP/keep.json" || fail "report not replaced"
+ls "$TMP" | grep -q "memcat-tmp" && fail "temporary export file left behind after success"
+# Write errors on stdout are reported (Linux/FreeBSD provide /dev/full).
+if [ -w /dev/full ]; then
+    expect_runtime_fail "info to full device" sh -c '"$1" info >/dev/full' sh "$BIN"
+    expect_runtime_fail "help to full device" sh -c '"$1" --help >/dev/full' sh "$BIN"
+    expect_runtime_fail "table to full device" sh -c '"$1" read --size 64K >/dev/full' sh "$BIN"
+    expect_runtime_fail "json to full device" "$BIN" read --size 64K --json /dev/full
+fi
+
+# --- option parsing edge cases ------------------------------------------------------
+# --seed is decimal unless prefixed with 0x; a leading zero is not octal.
+"$BIN" latency --size 64K --warmup 0 --seed 010 --json - 2>/dev/null |
+    grep -q '"seed": "0x000000000000000a"' || fail "decimal seed with leading zero"
+"$BIN" latency --size 64K --warmup 0 --seed 0x10 --json - 2>/dev/null |
+    grep -q '"seed": "0x0000000000000010"' || fail "hex seed"
+# Repeated options: the last value wins; --opt=value is equivalent to --opt value.
+"$BIN" read --size 4K --size=64K --warmup=0 --repeats=2 --json="$TMP/dup.json" \
+    >/dev/null 2>&1 || fail "repeated and inline options"
+grep -q '"size_bytes_per_thread": 65536' "$TMP/dup.json" || fail "last --size should win"
+grep -q '"repeats": 2' "$TMP/dup.json" || fail "inline --repeats"
+# Very short samples produce a timer-resolution warning.
+"$BIN" read --size 64 --warmup 0 >/dev/null 2>"$TMP/short.err" || fail "tiny read"
+grep -q "shortest timed sample" "$TMP/short.err" || fail "short sample warning"
 
 # --- successful runs with exports ----------------------------------------------------
 "$BIN" read --size 1M --threads 2 --repeats 2 --warmup 1 --kernel scalar --align 64 \

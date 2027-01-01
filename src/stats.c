@@ -58,8 +58,10 @@ memcat_stats memcat_stats_compute(const double *values, size_t count)
     if (count > sizeof(stack_buf) / sizeof(stack_buf[0])) {
         sorted = (double *)malloc(count * sizeof(double));
         if (sorted == NULL) {
-            /* Degenerate fallback: median of unsorted data is not computed. */
-            stats.median = stats.mean;
+            /* The median needs a sorted copy.  Report it as unknown (NaN, which
+             * exports write as null) rather than substituting the mean under
+             * the "median" label. */
+            stats.median = NAN;
             return stats;
         }
     }

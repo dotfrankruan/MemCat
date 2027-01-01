@@ -383,6 +383,25 @@ static void test_sampling_controls(void)
     lcfg.min_sample_duration_ns = 0;
     lcfg.min_sample_bytes = 1ULL << 41;
     CHECK(!memcat_sweep_validate(&lcfg, err, sizeof(err)));
+    lcfg.min_sample_bytes = 0;
+
+    /* The effective pass count at the smallest point must fit the latency
+     * pass limit; validation reports it instead of failing mid-sweep. */
+    lcfg.min_size = 64;
+    lcfg.max_size = 128;
+    lcfg.min_sample_accesses = 2000000000ULL; /* 1 node at 64 B -> 2e9 passes */
+    CHECK(!memcat_sweep_validate(&lcfg, err, sizeof(err)));
+    CHECK(strstr(err, "min-sample-accesses") != NULL);
+    lcfg.min_sample_accesses = 1000000000ULL; /* exactly at the limit */
+    CHECK_MSG(memcat_sweep_validate(&lcfg, err, sizeof(err)), "%s", err);
+
+    /* Misaligned strides are rejected. */
+    lcfg.min_size = 4096;
+    lcfg.max_size = 8192;
+    lcfg.min_sample_accesses = 0;
+    lcfg.stride_bytes = 12;
+    CHECK(!memcat_sweep_validate(&lcfg, err, sizeof(err)));
+    CHECK(strstr(err, "multiple of") != NULL);
 }
 
 int main(void)

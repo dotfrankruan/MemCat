@@ -18,9 +18,9 @@ typedef struct {
 } memcat_worker_sample;
 
 typedef struct {
-    uint64_t wall_elapsed_ns; /* main gate release -> latest worker completion */
+    uint64_t wall_elapsed_ns; /* earliest worker start -> latest worker completion */
     uint64_t total_bytes;     /* sum of payload bytes across all workers */
-    uint64_t start_ns;        /* main monotonic timestamp before gate release */
+    uint64_t start_ns;        /* earliest worker start timestamp after gate release */
     uint64_t end_ns;          /* latest worker end timestamp */
     double aggregate_bytes_per_sec;
     double aggregate_gbps; /* decimal GB/s = 10^9 bytes/s */
@@ -75,7 +75,8 @@ typedef struct {
 
     memcat_sample *samples;           /* [repeats] */
     memcat_thread_result *per_thread; /* [threads] */
-    uint64_t checksum;                /* XOR of worker sink values */
+    uint64_t checksum;                /* final-sample kernel return values, one per worker,
+                                       * folded in worker order (memcat_checksum_mix) */
 } memcat_bench_result;
 
 typedef struct {

@@ -360,6 +360,7 @@ static void json_write_environment(FILE *f, const memcat_env *env, int depth,
     json_kv_bool(f, d, "neon_available", env->neon_available, true);
     json_kv_bool(f, d, "asm_backend_built", env->asm_backend_built, true);
     json_kv_string(f, d, "timer", env->timer_name, true);
+    json_kv_u64_or_null(f, d, "timer_resolution_ns", env->timer_resolution_ns, true);
     json_kv_string(f, d, "default_backend", memcat_kernel_default_name(), true);
     json_write_backends(f, d, false);
     json_indent(f, depth);
@@ -424,7 +425,14 @@ static void print_environment(FILE *f, const memcat_env *env)
     }
     fprintf(f, "  Compiler:             %s\n", env->compiler);
     fprintf(f, "  Build:                %s\n", env->build_type);
-    fprintf(f, "  Timer:                %s (monotonic, nanoseconds)\n", env->timer_name);
+    if (env->timer_resolution_ns > 0) {
+        fprintf(f, "  Timer:                %s (monotonic, nanoseconds, resolution %" PRIu64
+                   " ns)\n",
+                env->timer_name, env->timer_resolution_ns);
+    } else {
+        fprintf(f, "  Timer:                %s (monotonic, nanoseconds, resolution unknown)\n",
+                env->timer_name);
+    }
 }
 
 /* ========================================================================= */
@@ -442,7 +450,7 @@ static void print_backend_table(FILE *f)
     for (size_t i = 0; i < count; i++) {
         memcat_kernel_status st;
         memcat_kernel_status_get(i, &st);
-        char vlen[16] = "-";
+        char vlen[24] = "-";
         if (st.available && st.vector_length_bytes > 0) {
             snprintf(vlen, sizeof(vlen), "%llu", (unsigned long long)st.vector_length_bytes);
         }
@@ -2073,7 +2081,7 @@ void memcat_print_compare_table(FILE *f, const memcat_compare_result *r, const m
         double mn = primary_value(br->aggregate_gbps.min, units);
         double mx = primary_value(br->aggregate_gbps.max, units);
         double sd = primary_value(br->aggregate_gbps.stddev, units);
-        char speedup[24];
+        char speedup[32];
         if (!e->has_scalar_baseline) {
             snprintf(speedup, sizeof(speedup), "-");
         } else if (e->kernel == MEMCAT_KERNEL_SCALAR) {

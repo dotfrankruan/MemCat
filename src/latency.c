@@ -37,6 +37,12 @@ bool memcat_latency_build_chain(void *buffer, size_t buffer_bytes, uint64_t size
                          (unsigned long long)sizeof(uintptr_t), stride_bytes);
         return false;
     }
+    if (stride_bytes % _Alignof(uintptr_t) != 0) {
+        memcat_set_error(err, errlen,
+                         "node stride must be a multiple of %llu bytes (got %" PRIu64 ")",
+                         (unsigned long long)_Alignof(uintptr_t), stride_bytes);
+        return false;
+    }
     if (size_bytes < stride_bytes) {
         memcat_set_error(err, errlen,
                          "working-set size %" PRIu64 " bytes is smaller than the stride %" PRIu64
@@ -186,6 +192,12 @@ bool memcat_latency_validate(const memcat_latency_config *cfg, char *err, size_t
                          (unsigned long long)sizeof(uintptr_t), cfg->stride_bytes);
         return false;
     }
+    if (cfg->stride_bytes % _Alignof(uintptr_t) != 0) {
+        memcat_set_error(err, errlen,
+                         "node stride must be a multiple of %llu bytes (got %" PRIu64 ")",
+                         (unsigned long long)_Alignof(uintptr_t), cfg->stride_bytes);
+        return false;
+    }
     if (cfg->size_bytes < cfg->stride_bytes) {
         memcat_set_error(err, errlen,
                          "working-set size %" PRIu64 " bytes must be at least one stride "
@@ -197,9 +209,9 @@ bool memcat_latency_validate(const memcat_latency_config *cfg, char *err, size_t
         memcat_set_error(err, errlen, "working-set size does not fit in size_t");
         return false;
     }
-    if (cfg->passes < 1 || cfg->passes > 1000000000ULL) {
-        memcat_set_error(err, errlen, "passes must be between 1 and 1000000000 (got %" PRIu64 ")",
-                         cfg->passes);
+    if (cfg->passes < 1 || cfg->passes > MEMCAT_MAX_LATENCY_PASSES) {
+        memcat_set_error(err, errlen, "passes must be between 1 and %llu (got %" PRIu64 ")",
+                         (unsigned long long)MEMCAT_MAX_LATENCY_PASSES, cfg->passes);
         return false;
     }
     if (cfg->repeats < 1 || cfg->repeats > MEMCAT_MAX_REPEATS) {
@@ -327,7 +339,8 @@ static void latency_worker(void *arg)
     uint64_t sink = 0;
     const uint64_t warm_start = result->warmup_time_ns > 0 ? memcat_now_ns() : 0;
     if (result->warmup_passes > 0) {
-        sink ^= memcat_latency_chase(w->start, result->warmup_passes * nodes);
+        sink = memcat_checksum_mix(
+            sink, memcat_latency_chase(w->start, result->warmup_passes * nodes));
     }
     if (result->warmup_time_ns > 0) {
         const uint64_t batch = w->batch_accesses;
@@ -336,7 +349,7 @@ static void latency_worker(void *arg)
             if (now >= warm_start && now - warm_start >= result->warmup_time_ns) {
                 break;
             }
-            sink ^= memcat_latency_chase(w->start, batch);
+            sink = memcat_checksum_mix(sink, memcat_latency_chase(w->start, batch));
             result->warmup_passes += batch / nodes;
         }
     }
@@ -347,13 +360,13 @@ static void latency_worker(void *arg)
         uint64_t accesses = 0;
         if (cfg->run_mode == MEMCAT_RUN_FIXED_SIZE) {
             accesses = result->accesses_per_sample;
-            sink ^= memcat_latency_chase(w->start, accesses);
+            sink = memcat_checksum_mix(sink, memcat_latency_chase(w->start, accesses));
             t1 = memcat_now_ns();
             if (result->min_sample_duration_ns > 0) {
                 const uint64_t deadline = t0 + result->min_sample_duration_ns;
                 const uint64_t batch = w->batch_accesses;
                 while (t1 < deadline) {
-                    sink ^= memcat_latency_chase(w->start, batch);
+                    sink = memcat_checksum_mix(sink, memcat_latency_chase(w->start, batch));
                     accesses += batch;
                     t1 = memcat_now_ns();
                 }
@@ -362,7 +375,7 @@ static void latency_worker(void *arg)
             const uint64_t deadline = t0 + result->duration_ns;
             const uint64_t batch = w->batch_accesses;
             for (;;) {
-                sink ^= memcat_latency_chase(w->start, batch);
+                sink = memcat_checksum_mix(sink, memcat_latency_chase(w->start, batch));
                 accesses += batch;
                 uint64_t now = memcat_now_ns();
                 if (now >= deadline) {
@@ -376,7 +389,7 @@ static void latency_worker(void *arg)
         result->samples[s].accesses = accesses;
         result->samples[s].latency_ns = (double)elapsed / (double)accesses;
     }
-    result->checksum = sink ^ memcat_latency_chase(w->start, 1);
+    result->checksum = memcat_checksum_mix(sink, memcat_latency_chase(w->start, 1));
 }
 
 bool memcat_latency_run(const memcat_latency_config *cfg, memcat_latency_result *result,
