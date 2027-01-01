@@ -83,7 +83,8 @@ static void test_backend(const asm_backend *b, uint8_t *src, uint8_t *dst_asm, u
             }
             uint64_t mask = 0;
 
-            snprintf(what, sizeof(what), "%s read size=%zu off=%zu", b->name, size, o);
+            snprintf(what, sizeof(what), "%s read size=%" PRIu64 " off=%" PRIu64, b->name,
+                     (uint64_t)size, (uint64_t)o);
             uint64_t got = memcat_abi_check_call((const void *)as.read,
                                                  (uint64_t)(uintptr_t)(src + o), size, 0, &mask);
             report_clobbers(what, mask);
@@ -92,7 +93,8 @@ static void test_backend(const asm_backend *b, uint8_t *src, uint8_t *dst_asm, u
             const uint64_t seed = 0x0123456789ABCDEFULL ^ (uint64_t)(size * 31u + o);
             memset(dst_asm, 0xA5, cap);
             memset(dst_ref, 0xA5, cap);
-            snprintf(what, sizeof(what), "%s write size=%zu off=%zu", b->name, size, o);
+            snprintf(what, sizeof(what), "%s write size=%" PRIu64 " off=%" PRIu64, b->name,
+                     (uint64_t)size, (uint64_t)o);
             mask = 0;
             (void)memcat_abi_check_call((const void *)as.write,
                                         (uint64_t)(uintptr_t)(dst_asm + o), size, seed, &mask);
@@ -102,7 +104,8 @@ static void test_backend(const asm_backend *b, uint8_t *src, uint8_t *dst_asm, u
 
             memset(dst_asm, 0x5A, cap);
             memset(dst_ref, 0x5A, cap);
-            snprintf(what, sizeof(what), "%s copy size=%zu off=%zu", b->name, size, o);
+            snprintf(what, sizeof(what), "%s copy size=%" PRIu64 " off=%" PRIu64, b->name,
+                     (uint64_t)size, (uint64_t)o);
             mask = 0;
             (void)memcat_abi_check_call((const void *)as.copy, (uint64_t)(uintptr_t)(dst_asm + o),
                                         (uint64_t)(uintptr_t)(src + o), size, &mask);
