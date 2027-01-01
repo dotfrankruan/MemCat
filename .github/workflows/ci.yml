@@ -77,8 +77,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cc: gcc, asm: "ON", backends: "neon;asm;sve;sve2" }
-          - { cc: clang, asm: "ON", backends: "neon;asm;sve;sve2" }
+          - { cc: gcc, asm: "ON", backends: "neon;asm;sve;sve2;sve-asm;sve2-asm" }
+          - { cc: clang, asm: "ON", backends: "neon;asm;sve;sve2;sve-asm;sve2-asm" }
           - { cc: gcc, asm: "OFF", backends: "neon;sve;sve2" }
     env:
       CC: ${{ matrix.cc }}
@@ -189,7 +189,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: ubuntu-24.04-arm, asm: "ON", backends: "neon;asm;sve;sve2" }
+          - { arch: arm64, runner: ubuntu-24.04-arm, asm: "ON", backends: "neon;asm;sve;sve2;sve-asm;sve2-asm" }
           # x86-64 covers the SSE2/AVX2 (and, where the runner CPU has it,
           # AVX-512) paths under the sanitizers.
           - { arch: x86-64, runner: ubuntu-latest, asm: "ON", backends: "sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm" }
@@ -425,7 +425,7 @@ jobs:
             cc: gcc
             toolchain: cmake/toolchains/linux-aarch64.cmake
             asm: "ON"
-            backends: "neon;asm;sve;sve2"
+            backends: "neon;asm;sve;sve2;sve-asm;sve2-asm"
             packages: gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
           - arch: x86_64
             cc: gcc
@@ -436,14 +436,14 @@ jobs:
           - arch: riscv64
             cc: gcc
             toolchain: cmake/toolchains/linux-riscv64.cmake
-            asm: "OFF"
-            backends: "rvv"
+            asm: "ON"
+            backends: "rvv;rvv-asm"
             packages: gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu
           - arch: ppc64le
             cc: gcc
             toolchain: cmake/toolchains/linux-ppc64le.cmake
-            asm: "OFF"
-            backends: "vsx"
+            asm: "ON"
+            backends: "vsx;vsx-asm"
             packages: gcc-powerpc64le-linux-gnu binutils-powerpc64le-linux-gnu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -478,6 +478,17 @@ jobs:
             echo "SVE VL=$((16 * vq)) bytes (sve-max-vq=$vq)"
             qemu-aarch64-static -cpu max,sve-max-vq=$vq -L /usr/aarch64-linux-gnu \
               ./build/test_kernels
+            qemu-aarch64-static -cpu max,sve-max-vq=$vq -L /usr/aarch64-linux-gnu \
+              ./build/test_asm_abi
+          done
+
+      - name: POWER8 and POWER9 checks (emulated)
+        if: matrix.arch == 'ppc64le'
+        run: |
+          for cpu in power8 power9; do
+            echo "POWER CPU model $cpu"
+            qemu-ppc64le-static -cpu $cpu -L /usr/powerpc64le-linux-gnu ./build/test_kernels
+            qemu-ppc64le-static -cpu $cpu -L /usr/powerpc64le-linux-gnu ./build/test_asm_abi
           done
 
       - name: RVV runtime vector-length checks (emulated)
@@ -487,6 +498,8 @@ jobs:
             echo "RVV VLEN=$vlen bits"
             qemu-riscv64-static -cpu "rv64,v=true,vlen=$vlen,vext_spec=v1.0" \
               -L /usr/riscv64-linux-gnu ./build/test_kernels
+            qemu-riscv64-static -cpu "rv64,v=true,vlen=$vlen,vext_spec=v1.0" \
+              -L /usr/riscv64-linux-gnu ./build/test_asm_abi
           done
 
   # -------------------------------------------------------------------------

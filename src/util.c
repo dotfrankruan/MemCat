@@ -77,6 +77,10 @@ const char *memcat_kernel_name(memcat_kernel_t kernel)
     case MEMCAT_KERNEL_SSE2_ASM: return "sse2-asm";
     case MEMCAT_KERNEL_AVX2_ASM: return "avx2-asm";
     case MEMCAT_KERNEL_AVX512_ASM: return "avx512-asm";
+    case MEMCAT_KERNEL_SVE_ASM: return "sve-asm";
+    case MEMCAT_KERNEL_SVE2_ASM: return "sve2-asm";
+    case MEMCAT_KERNEL_RVV_ASM: return "rvv-asm";
+    case MEMCAT_KERNEL_VSX_ASM: return "vsx-asm";
     case MEMCAT_KERNEL_COUNT: break;
     }
     return "unknown";
@@ -114,6 +118,14 @@ bool memcat_kernel_parse(const char *text, memcat_kernel_t *out)
         *out = MEMCAT_KERNEL_AVX2_ASM;
     } else if (memcat_str_ieq(text, "avx512-asm") || memcat_str_ieq(text, "avx512f-asm")) {
         *out = MEMCAT_KERNEL_AVX512_ASM;
+    } else if (memcat_str_ieq(text, "sve-asm")) {
+        *out = MEMCAT_KERNEL_SVE_ASM;
+    } else if (memcat_str_ieq(text, "sve2-asm")) {
+        *out = MEMCAT_KERNEL_SVE2_ASM;
+    } else if (memcat_str_ieq(text, "rvv-asm")) {
+        *out = MEMCAT_KERNEL_RVV_ASM;
+    } else if (memcat_str_ieq(text, "vsx-asm")) {
+        *out = MEMCAT_KERNEL_VSX_ASM;
     } else {
         return false;
     }

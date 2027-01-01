@@ -242,6 +242,33 @@ Portability and ABI:
   checker itself catches clobbers. The same test compares each kernel's result
   and memory output byte for byte with its intrinsics twin.
 
+### Optional SVE, SVE2, RVV and VSX assembly backends
+
+`sve-asm`, `sve2-asm` (`src/kernels_sve_asm.S`), `rvv-asm`
+(`src/kernels_rvv_asm.S`) and `vsx-asm` (`src/kernels_vsx_asm.S`) complete
+the set, so every SIMD backend has a hand-written twin. Each keeps its
+intrinsics twin's design and passes the same instruction checks:
+
+* **SVE/SVE2:** runtime vector length from `cntb`, eight accumulators, eight
+  `ld1b` per 8 x VL bytes using `[x, #k, mul vl]` addressing, `eorv` to reduce
+  the 64-bit lanes. `sve2-asm` folds the accumulators with `eor3` (SVE2), and
+  `sve-asm` contains no SVE2 instructions. Write and copy finish the last
+  partial vector with one `whilelo`-predicated store.
+* **RVV:** `vsetvli e64, m1` gives VLMAX at run time; eight accumulators in
+  `v8`-`v15`; `vredxor.vs` reduction. Vector accesses are issued only for
+  8-byte-aligned pointers, as in the intrinsics backend.
+* **VSX:** POWER8 `lxvd2x`/`stxvd2x` with index registers and `xxlxor`.
+  Compiled `vec_xl`/`vec_xst` on POWER8 add an `xxswapd` per access to fix
+  little-endian element order; the assembly skips it because XOR folding and
+  copies don't depend on element order, and write builds its pattern in the
+  instruction's own element order.
+
+`tests/abi_check_other.S` provides the callee-saved register checker for
+AArch64 (`x19`-`x29`, `d8`-`d15`), RISC-V (`s0`-`s11`, `fs0`-`fs11`) and POWER
+ELFv2 (`r14`-`r31`, `f14`-`f31`, `v20`-`v31`). CI runs `test_asm_abi` and
+`test_kernels` under QEMU at SVE VL 16/64/256 bytes, RVV VLEN 128-1024 bits
+and POWER8/POWER9.
+
 ### Optional AArch64 assembly backend (`src/kernels_asm.S`)
 
 `memcat_read_asm` — four `ldp q` pairs and eight `eor.16b` into eight

@@ -181,6 +181,10 @@ static bool expected_compiled(memcat_kernel_t id)
     case MEMCAT_KERNEL_SSE2_ASM: return MEMCAT_HAVE_SSE2_ASM != 0;
     case MEMCAT_KERNEL_AVX2_ASM: return MEMCAT_HAVE_AVX2_ASM != 0;
     case MEMCAT_KERNEL_AVX512_ASM: return MEMCAT_HAVE_AVX512_ASM != 0;
+    case MEMCAT_KERNEL_SVE_ASM: return MEMCAT_HAVE_SVE_ASM != 0;
+    case MEMCAT_KERNEL_SVE2_ASM: return MEMCAT_HAVE_SVE2_ASM != 0;
+    case MEMCAT_KERNEL_RVV_ASM: return MEMCAT_HAVE_RVV_ASM != 0;
+    case MEMCAT_KERNEL_VSX_ASM: return MEMCAT_HAVE_VSX_ASM != 0;
     default: return false;
     }
 }
@@ -220,10 +224,11 @@ static void test_selection(void)
             CHECK(selected);
             CHECK(selected && ops.name != NULL && st.name != NULL &&
                   strcmp(ops.name, st.name) == 0);
-            if (st.id == MEMCAT_KERNEL_SVE || st.id == MEMCAT_KERNEL_SVE2) {
+            if (st.id == MEMCAT_KERNEL_SVE || st.id == MEMCAT_KERNEL_SVE2 ||
+                st.id == MEMCAT_KERNEL_SVE_ASM || st.id == MEMCAT_KERNEL_SVE2_ASM) {
                 CHECK(st.vector_length_bytes >= 16 && (st.vector_length_bytes % 16) == 0);
             }
-            if (st.id == MEMCAT_KERNEL_RVV) {
+            if (st.id == MEMCAT_KERNEL_RVV || st.id == MEMCAT_KERNEL_RVV_ASM) {
                 CHECK(st.vector_length_bytes >= 8);
                 CHECK((st.vector_length_bytes & (st.vector_length_bytes - 1)) == 0);
             }
@@ -269,6 +274,11 @@ static void test_selection(void)
     err[0] = '\0';
     CHECK(!memcat_kernels_select(MEMCAT_KERNEL_SSE2_ASM, &ops, err, sizeof(err)));
     CHECK(strstr(err, "requires x86_64") != NULL);
+#endif
+#if MEMCAT_ARCH_IS_X86_64
+    err[0] = '\0';
+    CHECK(!memcat_kernels_select(MEMCAT_KERNEL_VSX_ASM, &ops, err, sizeof(err)));
+    CHECK(strstr(err, "requires ppc64le") != NULL);
 #endif
 }
 

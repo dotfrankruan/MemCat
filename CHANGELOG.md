@@ -40,10 +40,15 @@ All notable changes to MemCat are documented here. This project adheres to
   checksum) and share their runtime gates, so `compare` shows compiler-generated
   and hand-written code side by side. One source serves Linux, macOS, FreeBSD
   and Windows (System V and Win64 ABIs, SEH unwind info, CET notes).
-* `tests/test_asm_abi.c`: callee-saved register checks for both ABIs and
-  byte-for-byte equivalence with the intrinsics twins.
-* `MEMCAT_ENABLE_ASM` now applies to x86-64 as well as AArch64, and fails
-  configuration with MSVC or on architectures without assembly backends.
+* **Hand-written SVE, SVE2, RVV and VSX assembly backends** `sve-asm`,
+  `sve2-asm`, `rvv-asm` and `vsx-asm`, so every SIMD backend now has an
+  assembly twin. Vector-length-agnostic where the ISA is (SVE `cntb`, RVV
+  `vsetvli`); `sve2-asm` folds with SVE2 `eor3`.
+* `tests/test_asm_abi.c`: callee-saved register checks for System V, Win64,
+  AAPCS64, RISC-V LP64D and POWER ELFv2, plus byte-for-byte equivalence with
+  the intrinsics twins.
+* `MEMCAT_ENABLE_ASM` now applies to AArch64, x86-64, RISC-V and POWER, and
+  fails configuration with MSVC.
 * Timer resolution is reported (`timer_resolution_ns` in JSON and the
   environment table), and a warning is printed when the shortest timed sample
   is under 1000 timer ticks or 10 µs.
