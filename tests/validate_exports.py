@@ -62,7 +62,8 @@ def check_env(doc, name):
     backends = env["backends"]
     assert len(backends) >= 10, f"{name}: expected 10 backends"
     names = [b["name"] for b in backends]
-    for required in ("scalar", "neon", "asm", "sve", "sve2", "sse2", "avx2", "avx512", "rvv", "vsx"):
+    for required in ("scalar", "neon", "asm", "sve", "sve2", "sse2", "avx2", "avx512", "rvv", "vsx",
+                     "sse2-asm", "avx2-asm", "avx512-asm"):
         assert required in names, f"{name}: missing backend {required}"
     available = set()
     for b in backends:

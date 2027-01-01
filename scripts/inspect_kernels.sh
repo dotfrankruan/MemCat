@@ -78,7 +78,7 @@ if shutil.which("objdump"):
 
 FUNC_RE = re.compile(
     r"^([0-9a-fA-F]+) <_?(memcat_(?:read|write|copy)_"
-    r"(?:scalar|neon|asm|sve2|sve|sse2|avx2|avx512|rvv|vsx))>:\s*$")
+    r"(?:scalar|neon|asm|sve2|sve|sse2_asm|avx2_asm|avx512_asm|sse2|avx2|avx512|rvv|vsx))>:\s*$")
 LABEL_RE = re.compile(r"^[0-9a-fA-F]+ <.*>:\s*$")
 
 def extract_functions(text):
@@ -171,7 +171,7 @@ def x86_mem(lines, reg):
     return sum(1 for line in lines if "(" in line and rx_op.search(line) and rx_reg.search(line))
 
 def report(status, backend, fn, detail):
-    print("%-4s %-7s %-5s %s" % (status, backend, fn, detail))
+    print("%-4s %-10s %-5s %s" % (status, backend, fn, detail))
 
 def check_common_calls(backend, fn, lines):
     c = bad_calls(lines)
@@ -179,7 +179,8 @@ def check_common_calls(backend, fn, lines):
         fail("%s %s: %d call(s) to memory library routines" % (backend, fn, c))
     return c
 
-BACKENDS = ["neon", "asm", "sve", "sve2", "scalar", "sse2", "avx2", "avx512", "rvv", "vsx"]
+BACKENDS = ["neon", "asm", "sve", "sve2", "scalar", "sse2", "avx2", "avx512", "rvv", "vsx",
+            "sse2_asm", "avx2_asm", "avx512_asm"]
 FUNCTIONS = ["read", "write", "copy"]
 seen_any = False
 
@@ -262,14 +263,17 @@ for backend in BACKENDS:
                 detail = "scalar loads=%d stores=%d xor=%d vector-insns=%d" % (xload, xstore, sxor, vec)
 
         elif arch == "x86_64":
+            # Hand-written twins must pass the same instruction checks as the
+            # intrinsics backend for their ISA.
+            isa = backend[:-4] if backend.endswith("_asm") else backend
             vec_any = count_lines(lines, r"%[xyz]mm\d|\bk[0-7]\b")
             xmm = count_lines(lines, r"%xmm\d")
             ymm = count_lines(lines, r"%ymm\d")
             zmm = count_lines(lines, r"%zmm\d")
-            if backend == "scalar":
+            if isa == "scalar":
                 ok = (xmm + ymm + zmm) == 0 and calls == 0
                 detail = "vector-register lines=%d" % (xmm + ymm + zmm)
-            elif backend == "sse2":
+            elif isa == "sse2":
                 mem = x86_mem(lines, "xmm")
                 # Baseline SSE2 XOR may be encoded as pxor, xorps or xorpd.
                 xor = count_lines(lines, r"\b(pxor|xorps|xorpd)\b.*%xmm")
@@ -283,7 +287,7 @@ for backend in BACKENDS:
                     ok = ok and xor >= 8
                 detail = "xmm=%d ymm=%d zmm=%d vector-mem=%d xor=%d vex=%d" % (
                     xmm, ymm, zmm, mem, xor, vex)
-            elif backend == "avx2":
+            elif isa == "avx2":
                 mem = x86_mem(lines, "ymm")
                 xor = count_lines(lines, r"\b(vpxor|vxorps|vxorpd)\b.*%ymm")
                 ok = ymm > 0 and zmm == 0

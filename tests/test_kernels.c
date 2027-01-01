@@ -178,6 +178,9 @@ static bool expected_compiled(memcat_kernel_t id)
     case MEMCAT_KERNEL_AVX512: return MEMCAT_HAVE_AVX512 != 0;
     case MEMCAT_KERNEL_RVV: return MEMCAT_HAVE_RVV != 0;
     case MEMCAT_KERNEL_VSX: return MEMCAT_HAVE_VSX != 0;
+    case MEMCAT_KERNEL_SSE2_ASM: return MEMCAT_HAVE_SSE2_ASM != 0;
+    case MEMCAT_KERNEL_AVX2_ASM: return MEMCAT_HAVE_AVX2_ASM != 0;
+    case MEMCAT_KERNEL_AVX512_ASM: return MEMCAT_HAVE_AVX512_ASM != 0;
     default: return false;
     }
 }
@@ -257,6 +260,16 @@ static void test_selection(void)
     CHECK(strstr(err, "MEMCAT_ENABLE_ASM=ON") != NULL);
 #endif
 #endif
+#if MEMCAT_ARCH_IS_X86_64 && !MEMCAT_HAVE_AVX2_ASM
+    err[0] = '\0';
+    CHECK(!memcat_kernels_select(MEMCAT_KERNEL_AVX2_ASM, &ops, err, sizeof(err)));
+    CHECK(strstr(err, "MEMCAT_ENABLE_ASM=ON") != NULL);
+#endif
+#if MEMCAT_ARCH_IS_AARCH64
+    err[0] = '\0';
+    CHECK(!memcat_kernels_select(MEMCAT_KERNEL_SSE2_ASM, &ops, err, sizeof(err)));
+    CHECK(strstr(err, "requires x86_64") != NULL);
+#endif
 }
 
 static void test_backends_agree(const uint8_t *src, size_t cap)
@@ -310,8 +323,8 @@ int main(void)
     fill_random(src, cap, 0xC0FFEEULL);
     memset(dst, 0, cap);
 
-    kernel_entry kernels[12];
-    size_t kernel_count = collect_kernels(kernels, 12);
+    kernel_entry kernels[MEMCAT_KERNEL_COUNT];
+    size_t kernel_count = collect_kernels(kernels, MEMCAT_KERNEL_COUNT);
     CHECK(kernel_count >= 1);
     for (size_t k = 0; k < kernel_count; k++) {
         test_read(&kernels[k], src, cap);

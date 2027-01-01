@@ -72,6 +72,9 @@ docs/                          Methodology, architecture, compatibility, asm, ch
 | `sse2` | `kernels_sse2.c` | `-msse2` | x64 baseline | CPUID.1:EDX.SSE2 |
 | `avx2` | `kernels_avx2.c` | `-mavx2` | `/arch:AVX2` | CPUID.1 AVX+OSXSAVE, XCR0 0x6, leaf7 EBX.AVX2 |
 | `avx512` | `kernels_avx512.c` | `-mavx512f` | `/arch:AVX512` | CPUID.1 AVX+OSXSAVE, XCR0 0xE6, leaf7 EBX.AVX-512F |
+| `sse2-asm` | `kernels_x86_asm.S` | x86-64 (`-DMEMCAT_ENABLE_ASM=ON`, needs `sse2`) | not built | same as `sse2` |
+| `avx2-asm` | `kernels_x86_asm.S` | x86-64 (`-DMEMCAT_ENABLE_ASM=ON`, needs `avx2`) | not built | same as `avx2` |
+| `avx512-asm` | `kernels_x86_asm.S` | x86-64 (`-DMEMCAT_ENABLE_ASM=ON`, needs `avx512`) | not built | same as `avx512` |
 | `rvv` | `kernels_rvv.c` | `-march=rv64gcv` (or `rv64gcv1p0`) | n/a | `riscv_hwprobe` V or `AT_HWCAP` V bit |
 | `vsx` | `kernels_vsx.c` | `-mcpu=power8 -mvsx -maltivec` (or power9) | n/a | `AT_HWCAP` `PPC_FEATURE_HAS_VSX` |
 

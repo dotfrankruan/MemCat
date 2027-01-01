@@ -442,10 +442,10 @@ static void print_environment(FILE *f, const memcat_env *env)
 static void print_backend_table(FILE *f)
 {
     fputs("Backend availability (compiled = built into this binary; runtime = CPU+OS support)\n", f);
-    print_rule(f, 118);
-    fprintf(f, "  %-7s %-9s %-16s %-8s %-8s %-9s %-7s %s\n", "Backend", "Arch", "ISA",
+    print_rule(f, 124);
+    fprintf(f, "  %-10s %-9s %-19s %-8s %-8s %-9s %-7s %s\n", "Backend", "Arch", "ISA",
             "Compiled", "Runtime", "Available", "VLEN(B)", "Notes");
-    print_rule(f, 118);
+    print_rule(f, 124);
     const size_t count = memcat_kernel_status_count();
     for (size_t i = 0; i < count; i++) {
         memcat_kernel_status st;
@@ -454,12 +454,12 @@ static void print_backend_table(FILE *f)
         if (st.available && st.vector_length_bytes > 0) {
             snprintf(vlen, sizeof(vlen), "%llu", (unsigned long long)st.vector_length_bytes);
         }
-        fprintf(f, "  %-7s %-9s %-16s %-8s %-8s %-9s %-7s %s\n", st.name, st.arch, st.isa,
+        fprintf(f, "  %-10s %-9s %-19s %-8s %-8s %-9s %-7s %s\n", st.name, st.arch, st.isa,
                 st.compiled ? "yes" : "no", st.runtime_supported ? "yes" : "no",
                 st.available ? "yes" : "no", vlen,
                 st.available ? st.description : st.reason);
     }
-    print_rule(f, 118);
+    print_rule(f, 124);
     fprintf(f, "  Default backend selected by --kernel auto: %s\n", memcat_kernel_default_name());
 }
 
@@ -2060,13 +2060,13 @@ void memcat_print_compare_table(FILE *f, const memcat_compare_result *r, const m
     print_environment(f, env);
     fputc('\n', f);
     fputs("Backend comparison (aggregate effective payload bandwidth)\n", f);
-    print_rule(f, 158);
-    fprintf(f, "  %-8s %-8s %-16s %12s %12s %12s %11s %11s %11s %10s %-8s\n", "Backend",
+    print_rule(f, 163);
+    fprintf(f, "  %-10s %-8s %-19s %12s %12s %12s %11s %11s %11s %10s %-8s\n", "Backend",
             "Arch", "ISA", "Median", "Median", "Mean", "Min", "Max", "StdDev", "Speedup",
             "Checksum");
-    fprintf(f, "  %-8s %-8s %-16s %12s %12s %12s %11s %11s %11s %10s %-8s\n", "", "", "",
+    fprintf(f, "  %-10s %-8s %-19s %12s %12s %12s %11s %11s %11s %10s %-8s\n", "", "", "",
             punit, sunit, punit, punit, punit, punit, "vs scalar", "== scalar");
-    print_rule(f, 158);
+    print_rule(f, 163);
     for (size_t i = 0; i < r->entry_count; i++) {
         const memcat_compare_entry *e = &r->entries[i];
         if (!e->executed) {
@@ -2089,11 +2089,11 @@ void memcat_print_compare_table(FILE *f, const memcat_compare_result *r, const m
         } else {
             snprintf(speedup, sizeof(speedup), "%.3fx", e->speedup_vs_scalar);
         }
-        fprintf(f, "  %-8s %-8s %-16s %12.2f %12.2f %12.2f %11.2f %11.2f %11.2f %10s %-8s\n",
+        fprintf(f, "  %-10s %-8s %-19s %12.2f %12.2f %12.2f %11.2f %11.2f %11.2f %10s %-8s\n",
                 e->name, e->arch, e->isa, med, other, mean, mn, mx, sd, speedup,
                 e->has_scalar_baseline && e->checksum_matches_scalar ? "yes" : "-");
     }
-    print_rule(f, 158);
+    print_rule(f, 163);
 
     fputs("\nUnavailable backends (not executed)\n", f);
     size_t skipped = 0;
@@ -2103,7 +2103,7 @@ void memcat_print_compare_table(FILE *f, const memcat_compare_result *r, const m
             continue;
         }
         skipped++;
-        fprintf(f, "  %-8s %-8s %-16s compiled=%s runtime=%s: %s\n", e->name, e->arch, e->isa,
+        fprintf(f, "  %-10s %-8s %-19s compiled=%s runtime=%s: %s\n", e->name, e->arch, e->isa,
                 e->compiled ? "yes" : "no", e->runtime_supported ? "yes" : "no",
                 e->skip_reason[0] != '\0' ? e->skip_reason : "not available");
     }

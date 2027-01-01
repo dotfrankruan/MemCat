@@ -231,6 +231,17 @@ static void test_enum_parsing(void)
     CHECK(memcat_kernel_parse("rvv", &kernel) && kernel == MEMCAT_KERNEL_RVV);
     CHECK(memcat_kernel_parse("rvv1.0", &kernel) && kernel == MEMCAT_KERNEL_RVV);
     CHECK(memcat_kernel_parse("vsx", &kernel) && kernel == MEMCAT_KERNEL_VSX);
+    CHECK(memcat_kernel_parse("sse2-asm", &kernel) && kernel == MEMCAT_KERNEL_SSE2_ASM);
+    CHECK(memcat_kernel_parse("AVX2-ASM", &kernel) && kernel == MEMCAT_KERNEL_AVX2_ASM);
+    CHECK(memcat_kernel_parse("avx512-asm", &kernel) && kernel == MEMCAT_KERNEL_AVX512_ASM);
+    CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_AVX512_ASM), "avx512-asm") == 0);
+    /* Every kernel id has a name that parses back to itself. */
+    for (int k = MEMCAT_KERNEL_AUTO; k < MEMCAT_KERNEL_COUNT; k++) {
+        memcat_kernel_t back = MEMCAT_KERNEL_COUNT;
+        CHECK_MSG(memcat_kernel_parse(memcat_kernel_name((memcat_kernel_t)k), &back) &&
+                      back == (memcat_kernel_t)k,
+                  "kernel id %d does not round-trip", k);
+    }
     CHECK(!memcat_kernel_parse("avx", &kernel));
     CHECK(!memcat_kernel_parse("sve3", &kernel));
     CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_NEON), "neon") == 0);

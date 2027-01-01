@@ -205,6 +205,43 @@ without emitting any extra instruction in the hot loop. The inspection script
 asserts every scalar function contains zero vector registers/instructions on
 all architectures.
 
+### Optional x86-64 assembly backends (`src/kernels_x86_asm.S`)
+
+`sse2-asm`, `avx2-asm` and `avx512-asm` are hand-written twins of the
+intrinsics backends, built with `-DMEMCAT_ENABLE_ASM=ON`. Their purpose is a
+side-by-side control: the instruction stream is fixed in source, so `compare`
+shows whether a compiler's code generation for the intrinsics costs or gains
+anything on a given machine. They keep the intrinsics design (8 independent
+accumulators, 128/256/512 bytes per iteration, identical tails and checksum)
+and pass the same `inspect_kernels.sh` instruction checks as their twins.
+
+The AVX2 and AVX-512 read loops fold each load into its accumulator with a
+memory-operand XOR, which is what GCC and Clang emit for the intrinsics:
+
+```asm
+vpxor   0x0(%r9), %ymm0, %ymm0        # avx2-asm, 8 per 256 B
+...
+vpxorq  0x40(%r9), %zmm17, %zmm17     # avx512-asm, 8 per 512 B (zmm16-23)
+```
+
+Portability and ABI:
+
+* One source assembles to ELF (Linux/FreeBSD), Mach-O (macOS, `_` symbol
+  prefix) and COFF (MinGW). Entry glue maps System V (`rdi, rsi, rdx`) or
+  Windows x64 (`rcx, rdx, r8`) arguments into `r9/r10/r11`, so the loops are
+  identical on every OS.
+* On Windows, functions that use `xmm6`-`xmm15` save and restore them with SEH
+  unwind directives. AVX-512 uses `zmm16`-`zmm23`, which are volatile on both
+  ABIs, so it needs no saves.
+* AVX functions end with `vzeroupper`. ELF objects carry `endbr64` and a
+  `.note.gnu.property` when built with `-fcf-protection`, so CET (IBT/SHSTK)
+  stays enabled for the linked binary.
+* `tests/test_asm_abi.c` calls every kernel through `tests/abi_check_x86.S`,
+  which plants sentinels in all callee-saved registers of the platform ABI and
+  fails on any clobber; a deliberately broken function checks that the
+  checker itself catches clobbers. The same test compares each kernel's result
+  and memory output byte for byte with its intrinsics twin.
+
 ### Optional AArch64 assembly backend (`src/kernels_asm.S`)
 
 `memcat_read_asm` — four `ldp q` pairs and eight `eor.16b` into eight

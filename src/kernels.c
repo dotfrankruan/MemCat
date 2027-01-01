@@ -53,6 +53,18 @@ static const char *const RVV_DESCRIPTION =
 static const char *const VSX_DESCRIPTION =
     "POWER VSX intrinsics, 8x unrolled (128 B/iteration)";
 #endif
+#if MEMCAT_HAVE_SSE2_ASM
+static const char *const SSE2_ASM_DESCRIPTION =
+    "hand-written x86-64 SSE2 assembly, 8 xmm accumulators (128 B/iteration)";
+#endif
+#if MEMCAT_HAVE_AVX2_ASM
+static const char *const AVX2_ASM_DESCRIPTION =
+    "hand-written x86-64 AVX2 assembly, 8 ymm accumulators (256 B/iteration)";
+#endif
+#if MEMCAT_HAVE_AVX512_ASM
+static const char *const AVX512_ASM_DESCRIPTION =
+    "hand-written x86-64 AVX-512F assembly, 8 zmm accumulators (512 B/iteration)";
+#endif
 
 typedef struct {
     memcat_kernel_t id;
@@ -104,6 +116,13 @@ static const backend_desc BACKENDS[] = {
     { MEMCAT_KERNEL_SSE2, "sse2", "x86_64", "SSE2", "x86-64 SSE2 intrinsics", false,
       MEMCAT_KERNEL_EMPTY_FNS },
 #endif
+#if MEMCAT_HAVE_SSE2_ASM
+    { MEMCAT_KERNEL_SSE2_ASM, "sse2-asm", "x86_64", "SSE2 (assembly)", SSE2_ASM_DESCRIPTION, true,
+      memcat_read_sse2_asm, memcat_write_sse2_asm, memcat_copy_sse2_asm },
+#else
+    { MEMCAT_KERNEL_SSE2_ASM, "sse2-asm", "x86_64", "SSE2 (assembly)",
+      "hand-written x86-64 SSE2 assembly", false, MEMCAT_KERNEL_EMPTY_FNS },
+#endif
 #if MEMCAT_HAVE_AVX2
     { MEMCAT_KERNEL_AVX2, "avx2", "x86_64", "AVX2", AVX2_DESCRIPTION, true,
       memcat_read_avx2, memcat_write_avx2, memcat_copy_avx2 },
@@ -111,12 +130,27 @@ static const backend_desc BACKENDS[] = {
     { MEMCAT_KERNEL_AVX2, "avx2", "x86_64", "AVX2", "x86-64 AVX2 intrinsics", false,
       MEMCAT_KERNEL_EMPTY_FNS },
 #endif
+#if MEMCAT_HAVE_AVX2_ASM
+    { MEMCAT_KERNEL_AVX2_ASM, "avx2-asm", "x86_64", "AVX2 (assembly)", AVX2_ASM_DESCRIPTION, true,
+      memcat_read_avx2_asm, memcat_write_avx2_asm, memcat_copy_avx2_asm },
+#else
+    { MEMCAT_KERNEL_AVX2_ASM, "avx2-asm", "x86_64", "AVX2 (assembly)",
+      "hand-written x86-64 AVX2 assembly", false, MEMCAT_KERNEL_EMPTY_FNS },
+#endif
 #if MEMCAT_HAVE_AVX512
     { MEMCAT_KERNEL_AVX512, "avx512", "x86_64", "AVX-512F", AVX512_DESCRIPTION, true,
       memcat_read_avx512, memcat_write_avx512, memcat_copy_avx512 },
 #else
     { MEMCAT_KERNEL_AVX512, "avx512", "x86_64", "AVX-512F", "x86-64 AVX-512F intrinsics", false,
       MEMCAT_KERNEL_EMPTY_FNS },
+#endif
+#if MEMCAT_HAVE_AVX512_ASM
+    { MEMCAT_KERNEL_AVX512_ASM, "avx512-asm", "x86_64", "AVX-512F (assembly)",
+      AVX512_ASM_DESCRIPTION, true,
+      memcat_read_avx512_asm, memcat_write_avx512_asm, memcat_copy_avx512_asm },
+#else
+    { MEMCAT_KERNEL_AVX512_ASM, "avx512-asm", "x86_64", "AVX-512F (assembly)",
+      "hand-written x86-64 AVX-512F assembly", false, MEMCAT_KERNEL_EMPTY_FNS },
 #endif
 #if MEMCAT_HAVE_RVV
     { MEMCAT_KERNEL_RVV, "rvv", "riscv64", "RVV 1.0", RVV_DESCRIPTION, true,
@@ -159,6 +193,10 @@ static bool runtime_supported(memcat_kernel_t id, const memcat_cpu_features *f)
     case MEMCAT_KERNEL_AVX512: return f->avx512f;
     case MEMCAT_KERNEL_RVV: return f->rvv;
     case MEMCAT_KERNEL_VSX: return f->vsx;
+    /* Assembly twins share the runtime gate of their intrinsics backend. */
+    case MEMCAT_KERNEL_SSE2_ASM: return f->sse2;
+    case MEMCAT_KERNEL_AVX2_ASM: return f->avx2;
+    case MEMCAT_KERNEL_AVX512_ASM: return f->avx512f;
     case MEMCAT_KERNEL_AUTO:
     case MEMCAT_KERNEL_COUNT:
         return false;
@@ -166,15 +204,23 @@ static bool runtime_supported(memcat_kernel_t id, const memcat_cpu_features *f)
     return false;
 }
 
+static bool is_asm_backend(memcat_kernel_t id)
+{
+    return id == MEMCAT_KERNEL_ASM || id == MEMCAT_KERNEL_SSE2_ASM ||
+           id == MEMCAT_KERNEL_AVX2_ASM || id == MEMCAT_KERNEL_AVX512_ASM;
+}
+
 static void build_reason(const backend_desc *b, const memcat_cpu_features *f, char *buf,
                          size_t buflen)
 {
     buf[0] = '\0';
     if (!b->compiled) {
-        if (b->id == MEMCAT_KERNEL_ASM && strcmp(b->arch, MEMCAT_HOST_ARCH) == 0) {
+        if (is_asm_backend(b->id) && strcmp(b->arch, MEMCAT_HOST_ARCH) == 0) {
             snprintf(buf, buflen,
-                     "the optional AArch64 assembly backend was not built (configure with "
-                     "-DMEMCAT_ENABLE_ASM=ON)");
+                     "the optional %s assembly backend was not built (configure with "
+                     "-DMEMCAT_ENABLE_ASM=ON%s)",
+                     b->arch, b->id == MEMCAT_KERNEL_ASM ? "" :
+                     "; requires the matching intrinsics backend to be compiled");
         } else if (strcmp(b->arch, "portable") == 0) {
             snprintf(buf, buflen, "not compiled in this build");
         } else if (strcmp(b->arch, MEMCAT_HOST_ARCH) != 0) {
@@ -203,6 +249,9 @@ static void build_reason(const backend_desc *b, const memcat_cpu_features *f, ch
     case MEMCAT_KERNEL_SSE2:
     case MEMCAT_KERNEL_AVX2:
     case MEMCAT_KERNEL_AVX512:
+    case MEMCAT_KERNEL_SSE2_ASM:
+    case MEMCAT_KERNEL_AVX2_ASM:
+    case MEMCAT_KERNEL_AVX512_ASM:
         detail = f->x86_detail[0] != '\0' ? f->x86_detail : "x86 CPUID/XGETBV not available";
         break;
     case MEMCAT_KERNEL_RVV:
