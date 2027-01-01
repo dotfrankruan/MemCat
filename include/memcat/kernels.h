@@ -38,6 +38,8 @@
  *   neon / asm       AArch64 NEON intrinsics and optional hand-written asm
  *   sve / sve2       AArch64 SVE and SVE2 (runtime vector length)
  *   sse2/avx2/avx512 x86-64 SSE2, AVX2 and AVX-512F
+ *   sse2-asm/avx2-asm/avx512-asm  hand-written x86-64 assembly twins
+ *                    (src/kernels_x86_asm.S, MEMCAT_ENABLE_ASM=ON)
  *   rvv              RISC-V Vector 1.0 (runtime vector length)
  *   vsx              POWER VSX (ppc64le)
  */
@@ -133,6 +135,24 @@ uint64_t memcat_copy_avx2(void *dst, const void *src, size_t size);
 uint64_t memcat_read_avx512(const void *buf, size_t size);
 uint64_t memcat_write_avx512(void *buf, size_t size, uint64_t seed);
 uint64_t memcat_copy_avx512(void *dst, const void *src, size_t size);
+#endif
+
+#if MEMCAT_HAVE_SSE2_ASM
+uint64_t memcat_read_sse2_asm(const void *buf, size_t size);
+uint64_t memcat_write_sse2_asm(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_sse2_asm(void *dst, const void *src, size_t size);
+#endif
+
+#if MEMCAT_HAVE_AVX2_ASM
+uint64_t memcat_read_avx2_asm(const void *buf, size_t size);
+uint64_t memcat_write_avx2_asm(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_avx2_asm(void *dst, const void *src, size_t size);
+#endif
+
+#if MEMCAT_HAVE_AVX512_ASM
+uint64_t memcat_read_avx512_asm(const void *buf, size_t size);
+uint64_t memcat_write_avx512_asm(void *buf, size_t size, uint64_t seed);
+uint64_t memcat_copy_avx512_asm(void *dst, const void *src, size_t size);
 #endif
 
 #if MEMCAT_HAVE_RVV

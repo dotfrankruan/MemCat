@@ -33,6 +33,17 @@ All notable changes to MemCat are documented here. This project adheres to
 
 ### Added
 
+* **Hand-written x86-64 assembly backends** `sse2-asm`, `avx2-asm` and
+  `avx512-asm` (`src/kernels_x86_asm.S`), built with
+  `-DMEMCAT_ENABLE_ASM=ON` next to the intrinsics backends. They mirror the
+  intrinsics kernels (8 accumulators, 128/256/512 B per iteration, identical
+  checksum) and share their runtime gates, so `compare` shows compiler-generated
+  and hand-written code side by side. One source serves Linux, macOS, FreeBSD
+  and Windows (System V and Win64 ABIs, SEH unwind info, CET notes).
+* `tests/test_asm_abi.c`: callee-saved register checks for both ABIs and
+  byte-for-byte equivalence with the intrinsics twins.
+* `MEMCAT_ENABLE_ASM` now applies to x86-64 as well as AArch64, and fails
+  configuration with MSVC or on architectures without assembly backends.
 * Timer resolution is reported (`timer_resolution_ns` in JSON and the
   environment table), and a warning is printed when the shortest timed sample
   is under 1000 timer ticks or 10 µs.

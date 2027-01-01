@@ -7,6 +7,9 @@ set(CMAKE_SYSTEM_NAME FreeBSD)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 set(CMAKE_C_COMPILER clang)
 set(CMAKE_C_COMPILER_TARGET x86_64-unknown-freebsd15.2)
+# Optional assembly backends (MEMCAT_ENABLE_ASM=ON) must target FreeBSD too.
+set(CMAKE_ASM_COMPILER clang)
+set(CMAKE_ASM_COMPILER_TARGET x86_64-unknown-freebsd15.2)
 # Persist the sysroot in the CMake cache so incremental rebuilds do not need
 # the environment variable to be re-exported.
 if(DEFINED ENV{MEMCAT_FREEBSD_SYSROOT} AND NOT "$ENV{MEMCAT_FREEBSD_SYSROOT}" STREQUAL "")

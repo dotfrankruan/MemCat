@@ -45,6 +45,19 @@
 #define MEMCAT_HAVE_VSX 0
 #endif
 
+/* Hand-written assembly twins of the intrinsics backends (MEMCAT_ENABLE_ASM). */
+#ifndef MEMCAT_HAVE_SSE2_ASM
+#define MEMCAT_HAVE_SSE2_ASM 0
+#endif
+
+#ifndef MEMCAT_HAVE_AVX2_ASM
+#define MEMCAT_HAVE_AVX2_ASM 0
+#endif
+
+#ifndef MEMCAT_HAVE_AVX512_ASM
+#define MEMCAT_HAVE_AVX512_ASM 0
+#endif
+
 /* Compile-time target architecture predicates (0/1). */
 #ifndef MEMCAT_ARCH_IS_AARCH64
 #if defined(__aarch64__) || defined(_M_ARM64)

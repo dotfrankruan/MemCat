@@ -20,7 +20,7 @@ Current release: **1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
 | Architecture | Operating systems | SIMD backends |
 | --- | --- | --- |
 | AArch64 (`arm64`/`aarch64`) | macOS (Apple Silicon), Linux, FreeBSD, Windows | `neon`, `asm` (optional hand-written AArch64 assembly), `sve`, `sve2` |
-| x86-64 | Linux, macOS, FreeBSD, Windows | `sse2`, `avx2`, `avx512` (AVX-512F) |
+| x86-64 | Linux, macOS, FreeBSD, Windows | `sse2`, `avx2`, `avx512` (AVX-512F); optional hand-written assembly twins `sse2-asm`, `avx2-asm`, `avx512-asm` |
 | RISC-V 64 | Linux, FreeBSD (where toolchain permits) | `rvv` (RVV 1.0, runtime vector length) |
 | POWER (ppc64le) | Linux, FreeBSD | `vsx` |
 | any | all | `scalar` (portable C17 64-bit baseline) |
@@ -101,7 +101,7 @@ Options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `MEMCAT_ENABLE_ASM` | `OFF` | Build the optional AArch64 NEON assembly backend (`--kernel asm`). Requires AArch64. |
+| `MEMCAT_ENABLE_ASM` | `OFF` | Build the optional hand-written assembly backends for the target: AArch64 `asm` (NEON), or x86-64 `sse2-asm`, `avx2-asm`, `avx512-asm` (each only when its intrinsics backend is compiled). Requires GCC/Clang/MinGW (not MSVC). Other architectures fail configuration. |
 | `MEMCAT_ENABLE_AVX512` | `ON` | Probe and build the x86-64 AVX-512F backend when the toolchain supports it. |
 | `MEMCAT_ENABLE_SVE` | `ON` | Probe and build AArch64 SVE and SVE2 backends when the toolchain supports them. |
 | `MEMCAT_ENABLE_RVV` | `ON` | Probe and build the RISC-V RVV 1.0 backend when the toolchain supports it. |
@@ -219,10 +219,13 @@ Frequently used options:
 * `--min-sample-bytes <size>` (bandwidth sweep, default 8M; 0 = one pass) and
   `--min-sample-accesses <n>` (latency sweep, default 262144): minimum sample
   work floors.
-* `--kernel auto|scalar|neon|asm|sve|sve2|sse2|avx2|avx512|rvv|vsx`: backend
-  selection. Aliases `assembly`, `avx-512`, `avx512f`, `rvv1.0`, `riscv-v`,
-  `power-vsx` are accepted. Default `auto` uses the architecture policy below.
-  `asm` requires `-DMEMCAT_ENABLE_ASM=ON`. Not valid for `compare`.
+* `--kernel auto|scalar|neon|asm|sve|sve2|sse2|avx2|avx512|rvv|vsx|sse2-asm|avx2-asm|avx512-asm`:
+  backend selection. Aliases `assembly`, `avx-512`, `avx512f`, `avx512f-asm`,
+  `rvv1.0`, `riscv-v`, `power-vsx` are accepted. Default `auto` uses the
+  architecture policy below and never picks an assembly backend. `asm` and the
+  `*-asm` backends require `-DMEMCAT_ENABLE_ASM=ON`. Not valid for `compare`,
+  which runs every available backend, so intrinsics and assembly twins appear
+  side by side.
 * `--align <size>`: buffer alignment (power of two; default max(64, reported
   cache line)).
 * `--units gb|gib`: primary table bandwidth unit. JSON and CSV always contain
@@ -557,6 +560,7 @@ src/
   kernels_asm.S                Optional AArch64 NEON assembly
   kernels_sve.c, kernels_sve2.c AArch64 SVE / SVE2 (runtime VL)
   kernels_sse2.c, kernels_avx2.c, kernels_avx512.c  x86-64 SIMD
+  kernels_x86_asm.S            x86-64 SSE2/AVX2/AVX-512F hand-written assembly twins
   kernels_rvv.c                RISC-V RVV 1.0 (runtime VLEN)
   kernels_vsx.c                POWER VSX (ppc64le)
   cpu_features.c               CPUID/XGETBV, auxv, sysctl, hwprobe detection

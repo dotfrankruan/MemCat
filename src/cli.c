@@ -168,7 +168,9 @@ static void print_help(FILE *f, const char *topic)
           "  --warmup-time <sec>  Additional minimum untimed warm-up time per worker/sweep point.\n"
           "                       Default 0 for direct benchmarks; sweep default 0.05 s.\n"
           "  --kernel <name>      Backend selection. Names: auto, scalar, neon, asm, sve, sve2,\n"
-          "                       sse2, avx2, avx512, rvv, vsx. Default auto (AArch64: NEON;\n"
+          "                       sse2, avx2, avx512, rvv, vsx, and the hand-written x86-64\n"
+          "                       assembly twins sse2-asm, avx2-asm, avx512-asm (asm backends\n"
+          "                       need -DMEMCAT_ENABLE_ASM=ON). Default auto (AArch64: NEON;\n"
           "                       x86-64: AVX2 then SSE2; RISC-V: RVV; POWER: VSX; else scalar).\n"
           "                       auto deliberately never picks the widest ISA (SVE/SVE2/AVX-512) as\n"
           "                       a blanket default; use compare to check what is fastest here.\n"
@@ -454,7 +456,7 @@ static void parse_options(const char *cmd, int argc, char **argv, cli_options *o
             const char *v = opt_value(argc, argv, &i, "--kernel", iv);
             if (!memcat_kernel_parse(v, &opts->kernel)) {
                 usage_die("invalid value for --kernel: '%s' (use auto, scalar, neon, asm, sve, "
-                          "sve2, sse2, avx2, avx512, rvv or vsx)",
+                          "sve2, sse2, avx2, avx512, rvv, vsx, sse2-asm, avx2-asm or avx512-asm)",
                           v);
             }
             opts->kernel_set = true;

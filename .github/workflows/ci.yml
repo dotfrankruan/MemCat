@@ -127,12 +127,15 @@ jobs:
           PY
 
   linux-x86_64:
-    name: Linux x86-64 native (${{ matrix.cc }}, SSE2/AVX2/AVX-512)
+    name: Linux x86-64 native (${{ matrix.cc }}, SSE2/AVX2/AVX-512, asm ${{ matrix.asm }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        cc: [gcc, clang]
+        include:
+          - { cc: gcc, asm: "ON", backends: "sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm" }
+          - { cc: clang, asm: "ON", backends: "sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm" }
+          - { cc: gcc, asm: "OFF", backends: "sse2;avx2;avx512" }
     env:
       CC: ${{ matrix.cc }}
     steps:
@@ -148,7 +151,8 @@ jobs:
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DMEMCAT_WARNINGS_AS_ERRORS=ON
-          -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512"
+          -DMEMCAT_ENABLE_ASM=${{ matrix.asm }}
+          -DMEMCAT_REQUIRE_BACKENDS="${{ matrix.backends }}"
 
       - name: Build
         run: cmake --build build
@@ -160,7 +164,7 @@ jobs:
         run: sh scripts/inspect_kernels.sh build/memcat
 
       - name: CLI compare smoke test
-        if: matrix.cc == 'gcc'
+        if: matrix.cc == 'gcc' && matrix.asm == 'ON'
         run: |
           ./build/memcat compare --size 4M --mode read --threads 1 \
             --repeats 1 --warmup 1 --json compare.json >/dev/null
@@ -188,7 +192,7 @@ jobs:
           - { arch: arm64, runner: ubuntu-24.04-arm, asm: "ON", backends: "neon;asm;sve;sve2" }
           # x86-64 covers the SSE2/AVX2 (and, where the runner CPU has it,
           # AVX-512) paths under the sanitizers.
-          - { arch: x86-64, runner: ubuntu-latest, asm: "OFF", backends: "sse2;avx2;avx512" }
+          - { arch: x86-64, runner: ubuntu-latest, asm: "ON", backends: "sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm" }
     env:
       CC: clang
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
@@ -285,7 +289,8 @@ jobs:
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DMEMCAT_WARNINGS_AS_ERRORS=ON
-          -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512"
+          -DMEMCAT_ENABLE_ASM=ON
+          -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm"
 
       - name: Build
         run: cmake --build build
@@ -297,10 +302,12 @@ jobs:
           import json
           d = json.load(open('info.json'))
           b = {e['name']: e for e in d['environment']['backends']}
-          assert b['avx512']['available'], b['avx512']['reason']
-          print('AVX-512 available under SDE')
+          for name in ('avx512', 'avx512-asm'):
+              assert b[name]['available'], (name, b[name]['reason'])
+          print('AVX-512 intrinsics and assembly available under SDE')
           PY
           "$SDE_PATH/sde64" -skx -- ./build/test_kernels
+          "$SDE_PATH/sde64" -skx -- ./build/test_asm_abi
           "$SDE_PATH/sde64" -skx -- ./build/test_bench
 
       - name: Compare smoke test under SDE
@@ -311,7 +318,7 @@ jobs:
           import json
           d = json.load(open('compare.json'))
           executed = {e['kernel']: e for e in d['results']['entries'] if e['executed']}
-          assert 'avx512' in executed, sorted(executed)
+          assert {'avx512', 'avx512-asm'} <= set(executed), sorted(executed)
           for name, e in executed.items():
               assert e['checksum_matches_scalar'], name
               assert int(e['checksum'], 16) != 0, name
@@ -335,6 +342,7 @@ jobs:
         run: >
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
+          -DMEMCAT_ENABLE_ASM=ON
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
       - name: clang-tidy (checks in .clang-tidy; findings are errors)
@@ -371,12 +379,13 @@ jobs:
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DMEMCAT_WARNINGS_AS_ERRORS=ON
-          -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512"
+          -DMEMCAT_ENABLE_ASM=ON
+          -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm"
 
       - name: Build
         run: cmake --build build
 
-      - name: Run unit tests
+      - name: Run unit tests (includes Win64 ABI checks of the assembly kernels)
         run: ctest --test-dir build --output-on-failure
 
       - name: CLI smoke test
@@ -421,8 +430,8 @@ jobs:
           - arch: x86_64
             cc: gcc
             toolchain: cmake/toolchains/linux-x86_64.cmake
-            asm: "OFF"
-            backends: "sse2;avx2;avx512"
+            asm: "ON"
+            backends: "sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm"
             packages: gcc-x86-64-linux-gnu binutils-x86-64-linux-gnu
           - arch: riscv64
             cc: gcc
@@ -503,7 +512,8 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/windows-x86_64-mingw.cmake \
             -DMEMCAT_BUILD_TESTS=ON \
             -DMEMCAT_WARNINGS_AS_ERRORS=ON \
-            -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512"
+            -DMEMCAT_ENABLE_ASM=ON \
+            -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm"
           cmake --build build
 
   freebsd-compile-only:
@@ -531,6 +541,7 @@ jobs:
             -DMEMCAT_COMPILE_ONLY=ON \
             -DMEMCAT_BUILD_TESTS=OFF \
             -DMEMCAT_WARNINGS_AS_ERRORS=ON \
-            -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512" \
+            -DMEMCAT_ENABLE_ASM=ON \
+            -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512;sse2-asm;avx2-asm;avx512-asm" \
             -DCMAKE_C_COMPILER=clang
           cmake --build build
