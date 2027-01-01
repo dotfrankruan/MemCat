@@ -140,6 +140,22 @@ bool memcat_sweep_build_sizes(uint64_t min_size, uint64_t max_size, double facto
     return true;
 }
 
+/* Passes per latency sample at one sweep point: the configured --passes, raised
+ * so that each sample performs at least min_sample_accesses dependent loads. */
+static uint64_t sweep_latency_passes(const memcat_sweep_config *cfg, uint64_t size)
+{
+    const uint64_t nodes = size / cfg->stride_bytes;
+    uint64_t passes = cfg->passes;
+    if (cfg->min_sample_accesses != 0 && nodes != 0) {
+        const uint64_t needed =
+            cfg->min_sample_accesses / nodes + (cfg->min_sample_accesses % nodes != 0);
+        if (needed > passes) {
+            passes = needed;
+        }
+    }
+    return passes;
+}
+
 bool memcat_sweep_validate(const memcat_sweep_config *cfg, char *err, size_t errlen)
 {
     if (cfg == NULL) {
@@ -193,6 +209,7 @@ bool memcat_sweep_validate(const memcat_sweep_config *cfg, char *err, size_t err
                                   errlen)) {
         return false;
     }
+    const uint64_t smallest = count > 0 ? sizes[0] : cfg->min_size;
     free(sizes);
 
     if (cfg->metric == MEMCAT_SWEEP_BANDWIDTH) {
@@ -237,6 +254,23 @@ bool memcat_sweep_validate(const memcat_sweep_config *cfg, char *err, size_t err
             memcat_set_error(err, errlen, "latency stride must be at least %llu bytes",
                              (unsigned long long)sizeof(uintptr_t));
             return false;
+        }
+        if (cfg->stride_bytes % _Alignof(uintptr_t) != 0) {
+            memcat_set_error(err, errlen, "latency stride must be a multiple of %llu bytes",
+                             (unsigned long long)_Alignof(uintptr_t));
+            return false;
+        }
+        if (smallest >= cfg->stride_bytes) {
+            const uint64_t passes_eff = sweep_latency_passes(cfg, smallest);
+            if (passes_eff > MEMCAT_MAX_LATENCY_PASSES) {
+                memcat_set_error(err, errlen,
+                                 "--min-sample-accesses %" PRIu64 " needs %" PRIu64
+                                 " passes at the %" PRIu64 "-byte sweep point (maximum %llu); "
+                                 "raise --min or lower --min-sample-accesses",
+                                 cfg->min_sample_accesses, passes_eff, smallest,
+                                 (unsigned long long)MEMCAT_MAX_LATENCY_PASSES);
+                return false;
+            }
         }
         memcat_latency_config lc;
         memcat_latency_config_init(&lc);
@@ -441,15 +475,7 @@ bool memcat_sweep_run(const memcat_sweep_config *cfg, const memcat_cache_info *c
         snprintf(label, sizeof(label), "sweep point %s", human);
 
         if (cfg->metric == MEMCAT_SWEEP_LATENCY) {
-            const uint64_t nodes = size / cfg->stride_bytes;
-            uint64_t passes_eff = cfg->passes;
-            const uint64_t needed =
-                cfg->min_sample_accesses == 0
-                    ? 0
-                    : cfg->min_sample_accesses / nodes + (cfg->min_sample_accesses % nodes != 0);
-            if (needed > passes_eff) {
-                passes_eff = needed;
-            }
+            const uint64_t passes_eff = sweep_latency_passes(cfg, size);
             memcat_latency_config lc;
             memcat_latency_config_init(&lc);
             lc.size_bytes = size;

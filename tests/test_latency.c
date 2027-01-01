@@ -18,7 +18,7 @@ static void test_chain_build_and_validate(void)
     } cases[] = {
         { 64, 64, 1 },       { 128, 64, 2 },        { 64 * 3, 64, 3 },
         { 64 * 100 + 13, 64, 100 }, { 128 * 4096, 128, 4096 },
-        { 100 * 1000 + 99, 100, 1000 }, { 4096, 4096, 1 },
+        { 104 * 1000 + 99, 104, 1000 }, { 4096, 4096, 1 },
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         size_t buffer_bytes = (size_t)cases[c].size;
@@ -245,6 +245,20 @@ static void test_validation_and_defaults(void)
     memcat_latency_config bad = cfg;
     bad.stride_bytes = 4;
     CHECK(!memcat_latency_validate(&bad, err, sizeof(err)));
+    /* Strides that would put chain pointers at misaligned addresses. */
+    const uint64_t misaligned[] = { 12, 65, 100, 4097 };
+    for (size_t i = 0; i < sizeof(misaligned) / sizeof(misaligned[0]); i++) {
+        bad = cfg;
+        bad.stride_bytes = misaligned[i];
+        CHECK_MSG(!memcat_latency_validate(&bad, err, sizeof(err)),
+                  "stride %" PRIu64 " should be rejected", misaligned[i]);
+        CHECK(strstr(err, "multiple of") != NULL);
+        uint8_t chain[8192];
+        uint64_t nodes = 0;
+        uint64_t start = 0;
+        CHECK(!memcat_latency_build_chain(chain, sizeof(chain), sizeof(chain), misaligned[i],
+                                          1, &nodes, &start, err, sizeof(err)));
+    }
     bad = cfg;
     bad.size_bytes = 63;
     CHECK(!memcat_latency_validate(&bad, err, sizeof(err)));

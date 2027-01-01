@@ -1,0 +1,26 @@
+# Static analysis profile used by CI (the "static-analysis" job).
+# Clang Static Analyzer plus the bug-finding bugprone checks.  Excluded checks
+# are style-only or give false positives on SIMD intrinsics code:
+#   signed-bitwise / misplaced-widening-cast: intrinsics take signed lanes
+#   casting-through-void: the idiomatic way to form unaligned SIMD pointers
+#   branch-clone: dispatch tables intentionally map several ids to one result
+#   Padding: result structs are laid out for readability, not size
+Checks: >
+  -*,
+  clang-analyzer-*,
+  -clang-analyzer-optin.performance.Padding,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-switch-missing-default-case,
+  -bugprone-signed-bitwise,
+  -bugprone-misplaced-widening-cast,
+  -bugprone-branch-clone,
+  -bugprone-casting-through-void
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'include/memcat/.*'

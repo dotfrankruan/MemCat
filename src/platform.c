@@ -13,6 +13,7 @@
 #include <time.h>
 
 #if !MEMCAT_OS_WINDOWS
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #endif
@@ -75,6 +76,17 @@ uint64_t memcat_now_ns(void)
     uint64_t remainder = counter % f;
     return seconds * MEMCAT_NS_PER_SECOND + (remainder * MEMCAT_NS_PER_SECOND) / f;
 }
+
+uint64_t memcat_timer_resolution_ns(void)
+{
+    LARGE_INTEGER freq_li;
+    if (!QueryPerformanceFrequency(&freq_li) || freq_li.QuadPart <= 0) {
+        return 0;
+    }
+    const uint64_t f = (uint64_t)freq_li.QuadPart;
+    /* One counter tick, rounded up to whole nanoseconds. */
+    return (MEMCAT_NS_PER_SECOND + f - 1) / f;
+}
 #else
 #if defined(CLOCK_MONOTONIC_RAW) && !defined(__FreeBSD__)
 #define MEMCAT_CLOCK_ID CLOCK_MONOTONIC_RAW
@@ -96,6 +108,155 @@ uint64_t memcat_now_ns(void)
         return 0;
     }
     return (uint64_t)ts.tv_sec * MEMCAT_NS_PER_SECOND + (uint64_t)ts.tv_nsec;
+}
+
+uint64_t memcat_timer_resolution_ns(void)
+{
+    struct timespec ts;
+    if (clock_getres(MEMCAT_CLOCK_ID, &ts) != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0) {
+        return 0;
+    }
+    const uint64_t ns = (uint64_t)ts.tv_sec * MEMCAT_NS_PER_SECOND + (uint64_t)ts.tv_nsec;
+    return ns > 0 ? ns : 1;
+}
+#endif
+
+/* ------------------------------------------------------------------------- */
+/* Output files                                                              */
+/* ------------------------------------------------------------------------- */
+
+#if MEMCAT_OS_WINDOWS
+bool memcat_path_can_replace(const char *path)
+{
+    /* Open without access rights so device names (NUL, CON, ...) and pipes
+     * can be told apart from ordinary disk files. */
+    HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                           NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return GetLastError() == ERROR_FILE_NOT_FOUND;
+    }
+    bool regular = false;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(h) == FILE_TYPE_DISK && GetFileInformationByHandle(h, &info)) {
+        regular = (info.dwFileAttributes &
+                   (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+    }
+    CloseHandle(h);
+    return regular;
+}
+
+int memcat_replace_file(const char *tmp_path, const char *path)
+{
+    if (!MoveFileExA(tmp_path, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return EACCES;
+    }
+    return 0;
+}
+
+static char *canonical_path(const char *path)
+{
+    return _fullpath(NULL, path, 0);
+}
+
+bool memcat_paths_same_file(const char *a, const char *b)
+{
+    char *ca = canonical_path(a);
+    char *cb = canonical_path(b);
+    const bool same = ca != NULL && cb != NULL && _stricmp(ca, cb) == 0;
+    free(ca);
+    free(cb);
+    return same;
+}
+
+unsigned long memcat_process_id(void)
+{
+    return (unsigned long)GetCurrentProcessId();
+}
+#else
+bool memcat_path_can_replace(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return errno == ENOENT;
+    }
+    return S_ISREG(st.st_mode);
+}
+
+int memcat_replace_file(const char *tmp_path, const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+        (void)chmod(tmp_path, st.st_mode & 07777);
+    }
+    if (rename(tmp_path, path) != 0) {
+        return errno != 0 ? errno : EIO;
+    }
+    return 0;
+}
+
+/* Canonical location of a path that may not exist yet: realpath() of the
+ * path itself if it exists, otherwise realpath() of its directory followed by
+ * the final component.  Returns a malloc'd string or NULL. */
+static char *canonical_target(const char *path)
+{
+    char *resolved = realpath(path, NULL);
+    if (resolved != NULL) {
+        return resolved;
+    }
+    const char *slash = strrchr(path, '/');
+    const char *base = slash != NULL ? slash + 1 : path;
+    char *dir = NULL;
+    if (slash == NULL) {
+        dir = realpath(".", NULL);
+    } else if (slash == path) {
+        dir = realpath("/", NULL);
+    } else {
+        const size_t len = (size_t)(slash - path);
+        char *tmp = (char *)malloc(len + 1);
+        if (tmp == NULL) {
+            return NULL;
+        }
+        memcpy(tmp, path, len);
+        tmp[len] = '\0';
+        dir = realpath(tmp, NULL);
+        free(tmp);
+    }
+    if (dir == NULL) {
+        return NULL;
+    }
+    const size_t n = strlen(dir) + 1 + strlen(base) + 1;
+    char *out = (char *)malloc(n);
+    if (out != NULL) {
+        snprintf(out, n, "%s/%s", strcmp(dir, "/") == 0 ? "" : dir, base);
+    }
+    free(dir);
+    return out;
+}
+
+bool memcat_paths_same_file(const char *a, const char *b)
+{
+    struct stat sa;
+    struct stat sb;
+    const bool a_exists = stat(a, &sa) == 0;
+    const bool b_exists = stat(b, &sb) == 0;
+    if (a_exists && b_exists) {
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    }
+    if (a_exists != b_exists) {
+        return false;
+    }
+    char *ca = canonical_target(a);
+    char *cb = canonical_target(b);
+    const bool same = ca != NULL && cb != NULL && strcmp(ca, cb) == 0;
+    free(ca);
+    free(cb);
+    return same;
+}
+
+unsigned long memcat_process_id(void)
+{
+    return (unsigned long)getpid();
 }
 #endif
 
@@ -726,7 +887,7 @@ static void collect_cpuinfo_linux(memcat_env *env)
         }
     }
 
-    const char *base = "";
+    const char *base;
     if (dt_model[0] != '\0') {
         base = dt_model;
     } else if (model[0] != '\0') {
@@ -1135,4 +1296,5 @@ void memcat_env_collect(memcat_env *env)
     env->neon_available = MEMCAT_HAVE_NEON != 0;
     env->asm_backend_built = MEMCAT_HAVE_ASM != 0;
     copy_string(env->timer_name, sizeof(env->timer_name), memcat_timer_name());
+    env->timer_resolution_ns = memcat_timer_resolution_ns();
 }

@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
+# 3.21 is the first release that knows C_STANDARD 17 / c_std_17.
+cmake_minimum_required(VERSION 3.21)
 
 project(MemCat VERSION 1.1.0 LANGUAGES C)
 
@@ -13,7 +14,7 @@ include(CheckCCompilerFlag)
 option(MEMCAT_ENABLE_ASM "Build the optional AArch64 assembly backend" OFF)
 option(MEMCAT_BUILD_TESTS "Build MemCat unit tests" ON)
 option(MEMCAT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
-option(MEMCAT_NATIVE_ARCH "Optimise for the build machine (-mcpu=native / -march=native)" OFF)
+option(MEMCAT_NATIVE_ARCH "Tune scheduling for the build machine (-mtune=native; never enables extra ISA extensions)" OFF)
 option(MEMCAT_ENABLE_AVX512 "Build the x86-64 AVX-512F backend when the toolchain supports it" ON)
 option(MEMCAT_ENABLE_SVE "Build the AArch64 SVE/SVE2 backends when the toolchain supports them" ON)
 option(MEMCAT_ENABLE_RVV "Build the RISC-V RVV 1.0 backend when the toolchain supports it" ON)
@@ -127,6 +128,44 @@ if(MEMCAT_ARCH_X86_64 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options($<$<COMPILE_LANGUAGE:C>:-march=x86-64>)
 endif()
 
+# -march=x86-64 does not undo ISA flags the user passes in CMAKE_C_FLAGS (for
+# example -mavx2), which would leak optional instructions into the baseline
+# translation units and crash with SIGILL on older CPUs.  Catch that at
+# configure time.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set(MEMCAT_SAVED_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS}")
+    if(MEMCAT_ARCH_X86_64)
+        set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -march=x86-64")
+        set(MEMCAT_BASELINE_PROBE "defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__)")
+    elseif(MEMCAT_ARCH_AARCH64)
+        set(MEMCAT_BASELINE_PROBE "defined(__ARM_FEATURE_SVE)")
+    elseif(MEMCAT_ARCH_RISCV64)
+        set(MEMCAT_BASELINE_PROBE "defined(__riscv_vector)")
+    else()
+        set(MEMCAT_BASELINE_PROBE "0")
+    endif()
+    # Re-run on every configure so changed CMAKE_C_FLAGS are re-checked.
+    unset(MEMCAT_BASELINE_ISA_CLEAN CACHE)
+    check_c_source_compiles("
+#if ${MEMCAT_BASELINE_PROBE}
+#error optional ISA extension enabled for baseline code
+#endif
+int main(void) { return 0; }" MEMCAT_BASELINE_ISA_CLEAN)
+    set(CMAKE_REQUIRED_FLAGS "${MEMCAT_SAVED_REQUIRED_FLAGS}")
+    if(NOT MEMCAT_BASELINE_ISA_CLEAN)
+        string(CONCAT MEMCAT_BASELINE_MSG
+            "The compiler flags (CMAKE_C_FLAGS: '${CMAKE_C_FLAGS}') enable an optional ISA "
+            "extension (${MEMCAT_BASELINE_PROBE}) for every translation unit. MemCat needs "
+            "baseline code outside the per-backend files so runtime dispatch stays safe; "
+            "remove flags such as -mavx2/-march=native/-march=...+sve/-march=rv64gcv.")
+        if(MEMCAT_ARCH_X86_64)
+            message(FATAL_ERROR "${MEMCAT_BASELINE_MSG}")
+        else()
+            message(WARNING "${MEMCAT_BASELINE_MSG}")
+        endif()
+    endif()
+endif()
+
 if(MEMCAT_NATIVE_ARCH AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     # Tuning only: never enable optional ISA extensions for the whole
     # executable (dispatch/portability requires baseline code everywhere
@@ -238,6 +277,26 @@ foreach(_isa NEON ASM SVE SVE2 SSE2 AVX2 AVX512 RVV VSX)
 endforeach()
 
 message(STATUS "MemCat backends compiled: NEON=${MEMCAT_HAVE_NEON} ASM=${MEMCAT_HAVE_ASM} SVE=${MEMCAT_HAVE_SVE} SVE2=${MEMCAT_HAVE_SVE2} SSE2=${MEMCAT_HAVE_SSE2} AVX2=${MEMCAT_HAVE_AVX2} AVX512=${MEMCAT_HAVE_AVX512} RVV=${MEMCAT_HAVE_RVV} VSX=${MEMCAT_HAVE_VSX}")
+
+# Optional ISA backends are dropped silently when the toolchain cannot build
+# them.  CI (or packagers) can list the backends a build must contain, e.g.
+# -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512", to turn that into an error.
+set(MEMCAT_REQUIRE_BACKENDS "" CACHE STRING
+    "Backends that must be compiled (neon;asm;sve;sve2;sse2;avx2;avx512;rvv;vsx); configure fails otherwise")
+set(MEMCAT_MISSING_BACKENDS "")
+foreach(_backend IN LISTS MEMCAT_REQUIRE_BACKENDS)
+    string(TOUPPER "${_backend}" _isa)
+    if(NOT _isa MATCHES "^(NEON|ASM|SVE|SVE2|SSE2|AVX2|AVX512|RVV|VSX)$")
+        message(FATAL_ERROR "MEMCAT_REQUIRE_BACKENDS: unknown backend '${_backend}'")
+    endif()
+    if(NOT MEMCAT_HAVE_${_isa})
+        list(APPEND MEMCAT_MISSING_BACKENDS "${_backend}")
+    endif()
+endforeach()
+if(MEMCAT_MISSING_BACKENDS)
+    message(FATAL_ERROR "Required backends were not compiled: ${MEMCAT_MISSING_BACKENDS} "
+                        "(see the 'MemCat backends compiled' line and the ISA probe results above)")
+endif()
 
 # ---------------------------------------------------------------------------
 # Core library
@@ -362,6 +421,8 @@ if(NOT MEMCAT_COMPILE_ONLY)
         C_STANDARD_REQUIRED ON
         C_EXTENSIONS OFF
     )
+    install(TARGETS memcat RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES README.md LICENSE CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 endif()
 
 # ---------------------------------------------------------------------------

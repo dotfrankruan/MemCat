@@ -82,7 +82,18 @@ typedef struct {
     bool json_stdout;
     bool csv_stdout;
     bool table;
+    /* For regular-file targets, reports are written to a temporary file next
+     * to the target and renamed over it only after the command succeeded, so
+     * a failed run never truncates an existing report. */
+    const char *json_path;
+    const char *csv_path;
+    char *json_tmp;
+    char *csv_tmp;
 } cli_outputs;
+
+/* Outputs still pending when the process exits early (usage or runtime error);
+ * their temporary files are removed by discard_pending_outputs(). */
+static cli_outputs *pending_outputs = NULL;
 
 static void options_free(cli_options *opts)
 {
@@ -95,11 +106,11 @@ static void options_free(cli_options *opts)
 }
 
 #if defined(__GNUC__) || defined(__clang__)
-static void usage_die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void runtime_die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static _Noreturn void usage_die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static _Noreturn void runtime_die(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #endif
 
-static void usage_die(const char *fmt, ...)
+static _Noreturn void usage_die(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -111,7 +122,7 @@ static void usage_die(const char *fmt, ...)
     exit(2);
 }
 
-static void runtime_die(const char *fmt, ...)
+static _Noreturn void runtime_die(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -307,7 +318,8 @@ static uint64_t passes_opt(const char *name, const char *text)
 {
     uint64_t value = 0;
     char err[192] = "";
-    if (!memcat_parse_u64(text, &value, err, sizeof(err)) || value < 1 || value > 1000000000ULL) {
+    if (!memcat_parse_u64(text, &value, err, sizeof(err)) || value < 1 ||
+        value > MEMCAT_MAX_LATENCY_PASSES) {
         usage_die("invalid value for %s: '%s' (expected integer 1..1000000000)", name, text);
     }
     return value;
@@ -322,8 +334,15 @@ static uint64_t seed_opt(const char *name, const char *text)
     }
     errno = 0;
     char *end = NULL;
-    unsigned long long value = strtoull(text, &end, 0);
-    if (end == text || *end != '\0' || errno == ERANGE) {
+    /* Decimal, or hex with a 0x/0X prefix.  A leading zero is not octal. */
+    const bool hex = text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+    const char *digits = hex ? text + 2 : text;
+    if (digits[0] == '\0' || digits[0] == '-' || digits[0] == '+' ||
+        isspace((unsigned char)digits[0])) {
+        usage_die("invalid value for %s: '%s' (expected decimal or 0x hex)", name, text);
+    }
+    unsigned long long value = strtoull(digits, &end, hex ? 16 : 10);
+    if (end == digits || *end != '\0' || errno == ERANGE) {
         usage_die("invalid value for %s: '%s' (expected decimal or 0x hex)", name, text);
     }
     return (uint64_t)value;
@@ -519,8 +538,72 @@ static void parse_options(const char *cmd, int argc, char **argv, cli_options *o
     }
 }
 
+static void discard_pending_outputs(void)
+{
+    cli_outputs *out = pending_outputs;
+    if (out == NULL) {
+        return;
+    }
+    pending_outputs = NULL;
+    if (out->json_file != NULL && out->json_file != stdout) {
+        fclose(out->json_file);
+    }
+    if (out->csv_file != NULL && out->csv_file != stdout) {
+        fclose(out->csv_file);
+    }
+    if (out->json_tmp != NULL) {
+        remove(out->json_tmp);
+    }
+    if (out->csv_tmp != NULL) {
+        remove(out->csv_tmp);
+    }
+    free(out->json_tmp);
+    free(out->csv_tmp);
+    out->json_file = NULL;
+    out->csv_file = NULL;
+    out->json_tmp = NULL;
+    out->csv_tmp = NULL;
+}
+
+/* Open one export target.  Regular files (or paths that do not exist yet) get
+ * a temporary sibling file; devices, FIFOs and symlinks are written directly. */
+static FILE *open_output_file(const char *kind, const char *path, char **tmp_out)
+{
+    *tmp_out = NULL;
+    if (!memcat_path_can_replace(path)) {
+        FILE *f = fopen(path, "w");
+        if (f == NULL) {
+            runtime_die("cannot open %s output '%s': %s", kind, path, strerror(errno));
+        }
+        return f;
+    }
+    /* An existing report must still be writable by us, exactly as when it was
+     * opened directly; "r+" neither creates nor truncates it. */
+    FILE *probe = fopen(path, "r+");
+    if (probe != NULL) {
+        fclose(probe);
+    } else if (errno != ENOENT) {
+        runtime_die("cannot open %s output '%s': %s", kind, path, strerror(errno));
+    }
+    const size_t n = strlen(path) + 48;
+    char *tmp = (char *)malloc(n);
+    if (tmp == NULL) {
+        runtime_die("out of memory while opening %s output '%s'", kind, path);
+    }
+    snprintf(tmp, n, "%s.%lu.memcat-tmp", path, memcat_process_id());
+    FILE *f = fopen(tmp, "w");
+    if (f == NULL) {
+        const int e = errno;
+        free(tmp);
+        runtime_die("cannot open %s output '%s': %s", kind, path, strerror(e));
+    }
+    *tmp_out = tmp;
+    return f;
+}
+
 static void open_outputs(const cli_options *opts, cli_outputs *out)
 {
+    static bool cleanup_registered = false;
     memset(out, 0, sizeof(*out));
     out->table = true;
     if (opts->json_path != NULL && opts->csv_path != NULL &&
@@ -528,19 +611,24 @@ static void open_outputs(const cli_options *opts, cli_outputs *out)
         usage_die("--json - and --csv - cannot both write to stdout");
     }
     if (opts->json_path != NULL && opts->csv_path != NULL &&
-        strcmp(opts->json_path, "-") != 0 && strcmp(opts->json_path, opts->csv_path) == 0) {
+        strcmp(opts->json_path, "-") != 0 && strcmp(opts->csv_path, "-") != 0 &&
+        (strcmp(opts->json_path, opts->csv_path) == 0 ||
+         memcat_paths_same_file(opts->json_path, opts->csv_path))) {
         usage_die("--json and --csv must not write to the same file");
     }
+    if (!cleanup_registered) {
+        atexit(discard_pending_outputs);
+        cleanup_registered = true;
+    }
+    pending_outputs = out;
     if (opts->json_path != NULL) {
         if (strcmp(opts->json_path, "-") == 0) {
             out->json_file = stdout;
             out->json_stdout = true;
             out->table = false;
         } else {
-            out->json_file = fopen(opts->json_path, "w");
-            if (out->json_file == NULL) {
-                runtime_die("cannot open JSON output '%s': %s", opts->json_path, strerror(errno));
-            }
+            out->json_path = opts->json_path;
+            out->json_file = open_output_file("JSON", opts->json_path, &out->json_tmp);
         }
     }
     if (opts->csv_path != NULL) {
@@ -549,32 +637,45 @@ static void open_outputs(const cli_options *opts, cli_outputs *out)
             out->csv_stdout = true;
             out->table = false;
         } else {
-            out->csv_file = fopen(opts->csv_path, "w");
-            if (out->csv_file == NULL) {
-                runtime_die("cannot open CSV output '%s': %s", opts->csv_path, strerror(errno));
-            }
+            out->csv_path = opts->csv_path;
+            out->csv_file = open_output_file("CSV", opts->csv_path, &out->csv_tmp);
         }
+    }
+}
+
+/* Flush and close one export; on success move its temporary file into place. */
+static void commit_output_file(const char *kind, FILE **file, const char *path, char **tmp)
+{
+    if (*file == NULL) {
+        return;
+    }
+    FILE *f = *file;
+    if (fflush(f) != 0 || ferror(f)) {
+        runtime_die("failed while writing %s output", kind);
+    }
+    if (f == stdout) {
+        *file = NULL;
+        return;
+    }
+    *file = NULL;
+    if (fclose(f) != 0) {
+        runtime_die("failed while writing %s output '%s': %s", kind, path, strerror(errno));
+    }
+    if (*tmp != NULL) {
+        const int rc = memcat_replace_file(*tmp, path);
+        if (rc != 0) {
+            runtime_die("cannot replace %s output '%s': %s", kind, path, strerror(rc));
+        }
+        free(*tmp);
+        *tmp = NULL;
     }
 }
 
 static void close_outputs(cli_outputs *out)
 {
-    if (out->json_file != NULL) {
-        if (fflush(out->json_file) != 0 || ferror(out->json_file)) {
-            runtime_die("failed while writing JSON output");
-        }
-        if (out->json_file != stdout) {
-            fclose(out->json_file);
-        }
-    }
-    if (out->csv_file != NULL) {
-        if (fflush(out->csv_file) != 0 || ferror(out->csv_file)) {
-            runtime_die("failed while writing CSV output");
-        }
-        if (out->csv_file != stdout) {
-            fclose(out->csv_file);
-        }
-    }
+    commit_output_file("JSON", &out->json_file, out->json_path, &out->json_tmp);
+    commit_output_file("CSV", &out->csv_file, out->csv_path, &out->csv_tmp);
+    pending_outputs = NULL;
 }
 
 /* ========================================================================= */
@@ -607,6 +708,42 @@ static void warn_oversubscription(unsigned threads, const memcat_env *env)
                 "oversubscription.\n",
                 threads, env->cores_logical);
     }
+}
+
+/* Shortest timed sample worth trusting: 1000 clock ticks, and never below
+ * 10 us so per-sample call and clock-read overhead stays small. */
+static uint64_t short_sample_threshold_ns(const memcat_env *env)
+{
+    const uint64_t floor_ns = 10000;
+    const uint64_t res = env->timer_resolution_ns;
+    if (res > UINT64_MAX / 1000u) {
+        return UINT64_MAX;
+    }
+    return res * 1000u > floor_ns ? res * 1000u : floor_ns;
+}
+
+static void warn_short_samples(uint64_t shortest_ns, const memcat_env *env)
+{
+    const uint64_t threshold = short_sample_threshold_ns(env);
+    if (shortest_ns >= threshold) {
+        return;
+    }
+    fprintf(stderr,
+            "memcat: warning: shortest timed sample took %" PRIu64 " ns (timer resolution %" PRIu64
+            " ns); samples under %" PRIu64 " ns are dominated by timer and call overhead. "
+            "Use a larger --size or --duration.\n",
+            shortest_ns, env->timer_resolution_ns, threshold);
+}
+
+static uint64_t bench_shortest_sample_ns(const memcat_bench_result *res)
+{
+    uint64_t shortest = UINT64_MAX;
+    for (unsigned s = 0; s < res->repeats; s++) {
+        if (res->samples[s].wall_elapsed_ns < shortest) {
+            shortest = res->samples[s].wall_elapsed_ns;
+        }
+    }
+    return shortest;
 }
 
 static void warn_memory_pressure(long double total_bytes, const memcat_env *env)
@@ -737,6 +874,7 @@ static void run_bench_command(const char *cmd, memcat_bench_mode mode, const cli
     if (!memcat_bench_run(&cfg, &res, err, sizeof(err))) {
         runtime_die("%s", err);
     }
+    warn_short_samples(bench_shortest_sample_ns(&res), env);
     if (out->table) {
         memcat_print_bench_table(stdout, &res, env, opts->units);
     }
@@ -800,6 +938,15 @@ static void run_latency_command(const cli_options *opts, cli_options *mutable_op
     memcat_latency_result res;
     if (!memcat_latency_run(&cfg, &res, err, sizeof(err))) {
         runtime_die("%s", err);
+    }
+    {
+        uint64_t shortest = UINT64_MAX;
+        for (unsigned s = 0; s < res.repeats; s++) {
+            if (res.samples[s].elapsed_ns < shortest) {
+                shortest = res.samples[s].elapsed_ns;
+            }
+        }
+        warn_short_samples(shortest, env);
     }
     if (out->table) {
         memcat_print_latency_table(stdout, &res, env);
@@ -999,6 +1146,14 @@ static void run_scale_command(const cli_options *opts, cli_options *mutable_opts
     if (!memcat_scale_run(&cfg, &res, err, sizeof(err))) {
         runtime_die("%s", err);
     }
+    {
+        uint64_t shortest = UINT64_MAX;
+        for (size_t i = 0; i < res.run_count; i++) {
+            const uint64_t t = bench_shortest_sample_ns(&res.runs[i].bench);
+            shortest = t < shortest ? t : shortest;
+        }
+        warn_short_samples(shortest, env);
+    }
     if (out->table) {
         memcat_print_scale_table(stdout, &res, env, opts->units);
     }
@@ -1067,6 +1222,16 @@ static void run_compare_command(const cli_options *opts, cli_options *mutable_op
     if (!memcat_compare_run(&base, &res, err, sizeof(err))) {
         runtime_die("%s", err);
     }
+    {
+        uint64_t shortest = UINT64_MAX;
+        for (size_t i = 0; i < res.entry_count; i++) {
+            if (res.entries[i].executed) {
+                const uint64_t t = bench_shortest_sample_ns(&res.entries[i].bench);
+                shortest = t < shortest ? t : shortest;
+            }
+        }
+        warn_short_samples(shortest, env);
+    }
     if (out->table) {
         memcat_print_compare_table(stdout, &res, env, opts->units);
     }
@@ -1098,7 +1263,7 @@ static bool is_known_command(const char *cmd)
            strcmp(cmd, "info") == 0;
 }
 
-int memcat_cli_main(int argc, char **argv)
+static int cli_main(int argc, char **argv)
 {
     if (argc < 2) {
         print_help(stderr, NULL);
@@ -1114,7 +1279,16 @@ int memcat_cli_main(int argc, char **argv)
         return 0;
     }
     if (strcmp(cmd, "help") == 0) {
-        print_help(stdout, argc >= 3 ? argv[2] : NULL);
+        const char *topic = argc >= 3 ? argv[2] : NULL;
+        if (topic != NULL && !is_known_command(topic)) {
+            fprintf(stderr, "memcat: error: unknown command '%s'\n", topic);
+            fputs("Try 'memcat --help' for the list of commands.\n", stderr);
+            return 2;
+        }
+        if (argc > 3) {
+            usage_die("'help' takes at most one command name");
+        }
+        print_help(stdout, topic);
         return 0;
     }
     if (!is_known_command(cmd)) {
@@ -1177,4 +1351,17 @@ int memcat_cli_main(int argc, char **argv)
     close_outputs(&out);
     options_free(&opts);
     return 0;
+}
+
+int memcat_cli_main(int argc, char **argv)
+{
+    const int rc = cli_main(argc, argv);
+    /* Tables, help and info go to stdout; a failed write (full disk, closed
+     * pipe, /dev/full) must not be reported as success. */
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        fprintf(stderr, "memcat: error: failed while writing to standard output: %s\n",
+                strerror(errno));
+        return rc != 0 ? rc : 1;
+    }
+    return rc;
 }

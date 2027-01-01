@@ -303,23 +303,31 @@ bool memcat_parse_size(const char *text, uint64_t *out, char *err, size_t errlen
         return false;
     }
 
-    /* Mantissa: digits [ . digits ]. */
-    long double mantissa = 0.0L;
+    /* Mantissa: digits [ . digits ], parsed exactly (no floating point) so that
+     * every value up to 2^64 - 1 is accepted and never silently rounded. */
+    uint64_t int_part = 0;
+    bool int_overflow = false;
     bool saw_digit = false;
     while (isdigit((unsigned char)*p)) {
         saw_digit = true;
-        mantissa = mantissa * 10.0L + (long double)(*p - '0');
+        const unsigned digit = (unsigned)(*p - '0');
+        if (int_part > (UINT64_MAX - digit) / 10u) {
+            int_overflow = true;
+        } else {
+            int_part = int_part * 10u + digit;
+        }
         p++;
     }
+    const char *frac_start = p;
+    const char *frac_end = p;
     if (*p == '.') {
         p++;
-        long double scale = 0.1L;
+        frac_start = p;
         while (isdigit((unsigned char)*p)) {
             saw_digit = true;
-            mantissa += (long double)(*p - '0') * scale;
-            scale *= 0.1L;
             p++;
         }
+        frac_end = p;
     }
     if (!saw_digit) {
         memcat_set_error(err, errlen, "invalid size '%s'", text);
@@ -350,44 +358,76 @@ bool memcat_parse_size(const char *text, uint64_t *out, char *err, size_t errlen
     }
     suffix[suffix_len] = '\0';
 
-    long double multiplier = 1.0L;
+    uint64_t multiplier = 1;
     if (suffix_len == 0 || strcmp(suffix, "b") == 0) {
-        multiplier = 1.0L;
+        multiplier = 1;
     } else if (strcmp(suffix, "k") == 0 || strcmp(suffix, "kib") == 0) {
-        multiplier = 1024.0L;
+        multiplier = 1ULL << 10;
     } else if (strcmp(suffix, "m") == 0 || strcmp(suffix, "mib") == 0) {
-        multiplier = 1024.0L * 1024.0L;
+        multiplier = 1ULL << 20;
     } else if (strcmp(suffix, "g") == 0 || strcmp(suffix, "gib") == 0) {
-        multiplier = 1024.0L * 1024.0L * 1024.0L;
+        multiplier = 1ULL << 30;
     } else if (strcmp(suffix, "t") == 0 || strcmp(suffix, "tib") == 0) {
-        multiplier = 1024.0L * 1024.0L * 1024.0L * 1024.0L;
+        multiplier = 1ULL << 40;
     } else if (strcmp(suffix, "kb") == 0) {
-        multiplier = 1000.0L;
+        multiplier = 1000ULL;
     } else if (strcmp(suffix, "mb") == 0) {
-        multiplier = 1000.0L * 1000.0L;
+        multiplier = 1000000ULL;
     } else if (strcmp(suffix, "gb") == 0) {
-        multiplier = 1000.0L * 1000.0L * 1000.0L;
+        multiplier = 1000000000ULL;
     } else if (strcmp(suffix, "tb") == 0) {
-        multiplier = 1000.0L * 1000.0L * 1000.0L * 1000.0L;
+        multiplier = 1000000000000ULL;
     } else {
         memcat_set_error(err, errlen, "unknown size suffix '%s' in '%s' (use B, K/KiB, M/MiB, G/GiB, T/TiB or KB/MB/GB/TB)",
                          suffix, text);
         return false;
     }
 
-    long double bytes = mantissa * multiplier;
-    /* uint64_t holds [0, 2^64 - 1]; any value >= 2^64 is out of range. */
-    long double limit = (long double)ldexp(1.0, 64);
-    if (!isfinite(bytes) || bytes < 0.0L || bytes >= limit) {
+    if (int_overflow) {
         memcat_set_error(err, errlen, "size '%s' is out of range", text);
         return false;
     }
-    long double rounded = floorl(bytes + 0.5L);
-    if (fabsl(bytes - rounded) > 1e-9L) {
-        memcat_set_error(err, errlen, "size '%s' does not resolve to a whole number of bytes", text);
+
+    /* Fractional part: digits F over 10^d.  Trailing zeros carry no value. */
+    while (frac_end > frac_start && frac_end[-1] == '0') {
+        frac_end--;
+    }
+    uint64_t frac_bytes = 0;
+    const size_t frac_digits = (size_t)(frac_end - frac_start);
+    if (frac_digits > 0) {
+        if (frac_digits > 19) {
+            memcat_set_error(err, errlen, "size '%s' has too many fractional digits", text);
+            return false;
+        }
+        uint64_t numerator = 0;
+        uint64_t denominator = 1;
+        for (const char *q = frac_start; q < frac_end; q++) {
+            numerator = numerator * 10u + (uint64_t)(*q - '0');
+            denominator *= 10u;
+        }
+        /* bytes = numerator * multiplier / denominator must be a whole number.
+         * Reduce by the gcd so the arithmetic cannot overflow. */
+        uint64_t a = multiplier;
+        uint64_t b = denominator;
+        while (b != 0) {
+            const uint64_t t = a % b;
+            a = b;
+            b = t;
+        }
+        const uint64_t den = denominator / a;
+        if (numerator % den != 0) {
+            memcat_set_error(err, errlen, "size '%s' does not resolve to a whole number of bytes",
+                             text);
+            return false;
+        }
+        frac_bytes = (numerator / den) * (multiplier / a);
+    }
+
+    if (int_part > (UINT64_MAX - frac_bytes) / multiplier) {
+        memcat_set_error(err, errlen, "size '%s' is out of range", text);
         return false;
     }
-    *out = (uint64_t)rounded;
+    *out = int_part * multiplier + frac_bytes;
     return true;
 }
 

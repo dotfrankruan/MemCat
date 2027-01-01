@@ -434,8 +434,10 @@ The scalar POWER build contains no VSX/vector instructions.
   and caller-supplied pointers) and a single compiler barrier
   (`memcat_keep`, an empty `asm volatile` with a `"memory"` clobber) **after**
   the loop. There is no barrier, fence, or function call inside any hot loop.
-* The benchmark harness folds kernel return values into a checksum stored in
-  the result, and the assembly backend lives in a separate translation unit.
+* The benchmark harness stores every kernel's return value (the per-pass read
+  checksum) in the result, folding the workers' values with an
+  order-dependent rotate-and-XOR so repeated passes never cancel out, and the
+  assembly backend lives in a separate translation unit.
 * `scripts/inspect_kernels.sh` checks for memory-library calls (`memcpy`,
   `memset`, `bzero`, `bcopy`, `memmove`) in every kernel function on every
   architecture.

@@ -50,6 +50,10 @@ static void test_fixed_size(void)
         uint64_t per_thread_alloc = cfg.size_bytes * (cfg.mode == MEMCAT_BENCH_COPY ? 2 : 1);
         CHECK_U64(res.allocated_bytes_total, per_thread_alloc * cfg.threads);
         CHECK(res.samples != NULL && res.per_thread != NULL);
+        if (res.samples == NULL || res.per_thread == NULL) {
+            memcat_bench_result_free(&res);
+            continue;
+        }
         check_stats_finite(&res.aggregate_gbps, 3);
         check_stats_finite(&res.aggregate_gibps, 3);
         check_stats_finite(&res.wall_elapsed_ms, 3);

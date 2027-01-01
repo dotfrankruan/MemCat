@@ -21,6 +21,14 @@ static void test_parse_size_valid(void)
         { "1GB", 1000000000 }, { "1.5K", 1536 },    { "0.5M", 524288 },
         { " 4K ", 4096 },     { "2T", 2199023255552ULL },
         { "1TB", 1000000000000ULL },
+        /* Exact integer parsing up to 2^64 - 1 (no floating-point rounding). */
+        { "18446744073709551615", UINT64_MAX },
+        { "9223372036854775809", 9223372036854775809ULL },
+        { "9007199254740993", 9007199254740993ULL }, /* 2^53 + 1 */
+        { "16777215T", 16777215ULL << 40 },
+        { "0.1KB", 100 },     { "0.001MB", 1000 },  { "0.1TB", 100000000000ULL },
+        { "1.000K", 1024 },   { "2.50M", 2621440 }, { "0.0009765625K", 1 },
+        { "4.", 4 },          { ".5K", 512 },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         uint64_t value = 12345;
@@ -38,6 +46,8 @@ static void test_parse_size_invalid(void)
     const char *cases[] = {
         "", "   ", "-1", "+1", "K", "12X", "4 K", "4K extra", "1.2.3M",
         "4KBB", "1.5B", "1.2K", "4Ki", "4MiBB", "0x400", "4,000",
+        "18446744073709551616", "16777216T", "18446744073709551615K", "0.1", ".",
+        "0.00000000000000000001K", "1.0000000000000000000001K",
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         uint64_t value = 12345;
@@ -58,6 +68,18 @@ static void test_parse_size_invalid(void)
     char overflow_suffix[96];
     snprintf(overflow_suffix, sizeof(overflow_suffix), "16777216T");
     CHECK(!memcat_parse_size(overflow_suffix, &value, err, sizeof(err)));
+}
+
+static void test_checksum_mix(void)
+{
+    /* Folding the same value twice must not cancel (plain XOR would). */
+    const uint64_t v = 0x0123456789ABCDEFULL;
+    CHECK(memcat_checksum_mix(memcat_checksum_mix(0, v), v) != 0);
+    CHECK_U64(memcat_checksum_mix(0, v), v);
+    /* Order-dependent and rotation (not shift): the top bit wraps around. */
+    CHECK(memcat_checksum_mix(memcat_checksum_mix(0, 1), 2) !=
+          memcat_checksum_mix(memcat_checksum_mix(0, 2), 1));
+    CHECK_U64(memcat_checksum_mix(1ULL << 63, 0), 1);
 }
 
 static void test_parse_u64_and_double(void)
@@ -260,7 +282,9 @@ static void test_stats(void)
     CHECK_NEAR(s.min, 2.0, 1e-12);
     CHECK_NEAR(s.max, 9.0, 1e-12);
     CHECK_NEAR(s.stddev, 2.138089935299395, 1e-12);
-    CHECK(memcmp(values, original, sizeof(values)) == 0);
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        CHECK(values[i] == original[i]); /* input is not modified */
+    }
 
     double odd[5] = { 10, 30, 20, 50, 40 };
     s = memcat_stats_compute(odd, 5);
@@ -275,6 +299,7 @@ int main(void)
     RUN_TEST(test_parse_size_valid);
     RUN_TEST(test_parse_size_invalid);
     RUN_TEST(test_parse_u64_and_double);
+    RUN_TEST(test_checksum_mix);
     RUN_TEST(test_thread_lists);
     RUN_TEST(test_affinity_lists);
     RUN_TEST(test_formatting);

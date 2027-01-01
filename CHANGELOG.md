@@ -3,6 +3,50 @@
 All notable changes to MemCat are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+* **Export files are written atomically.** `--json`/`--csv` reports go to a
+  temporary file that replaces the target only after the command succeeds,
+  so a usage or runtime error no longer truncates an existing report. Paths
+  that name the same file (`a.json` vs `./a.json`, hard links) are rejected.
+* **`compare` checksum agreement is meaningful.** The harness XOR-folded every
+  pass, so an even number of passes cancelled to zero and every backend
+  "matched". The checksum is now the per-pass kernel result, folded across
+  workers with an order-dependent rotate-and-XOR.
+* **Misaligned latency strides are rejected.** `--stride` must be a multiple
+  of the pointer alignment (8 bytes on 64-bit); e.g. `--stride 12` was
+  undefined behavior and could fault on strict-alignment CPUs.
+* **RVV write tail:** the byte tail after the vector loop wrote the wrong
+  half of the `{seed, ~seed}` pattern when VLEN > 128.
+* **Latency sweeps** validate the pass count derived from
+  `--min-sample-accesses` up front instead of failing at a sweep point.
+* **Size parsing is exact:** every value up to 2^64 - 1 is accepted, and
+  values are never rounded on platforms where `long double` is 64-bit.
+* `--seed` with a leading zero is decimal (it was parsed as octal).
+* Write errors on standard output (tables, `info`, help) and `fclose()`
+  failures now exit 1; `help <unknown>` exits 2.
+* The median is reported as unknown (NaN / JSON `null`) instead of the mean
+  if its sort buffer cannot be allocated.
+* `repeats x threads` bookkeeping is overflow-checked for 32-bit targets.
+
+### Added
+
+* Timer resolution is reported (`timer_resolution_ns` in JSON and the
+  environment table), and a warning is printed when the shortest timed sample
+  is under 1000 timer ticks or 10 µs.
+* CMake: `install()` rules; `MEMCAT_REQUIRE_BACKENDS` to fail configuration
+  when an expected backend is not compiled; a configure-time error when
+  global flags (e.g. `-mavx2`) would leak optional ISA extensions into the
+  baseline code. Minimum CMake version is now 3.21 (required for C17).
+* CI: x86-64 ASan/UBSan, ThreadSanitizer, AVX-512 under Intel SDE,
+  clang-tidy static analysis (`.clang-tidy`), per-job required-backend
+  checks, and actions pinned to commit SHAs.
+* Tests: 8-byte-aligned write/copy offsets, exit-code (1 vs 2) assertions,
+  export-file safety, strict JSON (no NaN/Infinity), control-character
+  escaping, size/seed parsing edges.
+
 ## 1.1.0 — 2026-12-27
 
 Cross-architecture memory hierarchy suite release. Preserves the v1.0 CLI,

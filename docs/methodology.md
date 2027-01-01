@@ -141,8 +141,15 @@ CPUID ... AVX-512F=0 ...`.
 
 * Clock: `CLOCK_MONOTONIC_RAW` where available (Linux, macOS),
   `CLOCK_MONOTONIC` on FreeBSD, and `QueryPerformanceCounter` (converted to
-  nanoseconds without overflow) on Windows. Resolution is nanoseconds; the
-  timer name is recorded in every report.
+  nanoseconds without overflow) on Windows. Timestamps are in nanoseconds, but
+  the clock's real resolution is platform-dependent (typically 1 ns on
+  Linux/macOS, often 100 ns for QueryPerformanceCounter). The timer name and
+  its reported resolution (`clock_getres` / `QueryPerformanceFrequency`,
+  `timer_resolution_ns` in JSON) are recorded in every report.
+* `read`, `write`, `copy`, `latency`, `scale` and `compare` warn on stderr
+  when the shortest timed sample is under 1000 timer ticks or 10 µs,
+  whichever is longer; such samples are dominated by clock-read and call
+  overhead. Sweeps use their own sample-duration floor (`--sample-time`).
 * Each timed sample uses an atomic start gate (`ready`/`go`/`done`/`abort`
   counters with `yield`/`pause`/`SwitchToThread`/`sched_yield` spinning). The
   main thread waits for all workers to become ready, then releases the go
@@ -309,7 +316,12 @@ tested by `tests/validate_exports.py` for cross-format numerical consistency.
   identical configuration (mode, size, threads, warm-up, timing, alignment,
   placement) with fresh buffers. It reports aggregate statistics and raw
   samples, per-thread statistics, speedup vs the scalar median, and checksum
-  agreement with scalar. Unavailable backends are listed with their reason and
+  agreement with scalar. The checksum is each worker's last kernel return
+  value in the final sample (one full pass over its buffer), folded in worker
+  order with a rotate-and-XOR, so it is independent of how many passes a
+  backend ran and never cancels to zero. For `read` it is the XOR-of-words
+  sink, which every backend must reproduce exactly; `write` and `copy`
+  kernels return 0 (their memory contents are verified in unit tests). Unavailable backends are listed with their reason and
   are never executed. Because the widest ISA is not always fastest (clock
   down-binning, frequency, vector-length startup, etc.), compare is the
   recommended way to pick `--kernel` on a new machine.

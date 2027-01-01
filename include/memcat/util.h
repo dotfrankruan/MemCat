@@ -65,4 +65,11 @@ bool memcat_str_ieq(const char *a, const char *b);
 /* Trim leading/trailing ASCII whitespace in place; returns pointer into text. */
 char *memcat_trim(char *text);
 
+/* Order-dependent checksum fold.  Unlike a plain XOR, folding the same value
+ * an even number of times does not cancel to zero. */
+static inline uint64_t memcat_checksum_mix(uint64_t acc, uint64_t value)
+{
+    return ((acc << 1) | (acc >> 63)) ^ value;
+}
+
 #endif /* MEMCAT_UTIL_H */

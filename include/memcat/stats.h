@@ -19,7 +19,9 @@ typedef struct {
  * modified.  For an empty input, all fields are zero.  The median is the
  * middle value for odd counts and the mean of the two middle values for even
  * counts.  The standard deviation is the sample standard deviation (n - 1
- * denominator), the same convention used by most measurement tools.
+ * denominator), the same convention used by most measurement tools.  If the
+ * temporary sort buffer for more than 64 values cannot be allocated, the
+ * median is NaN (unknown); the other fields are still valid.
  */
 memcat_stats memcat_stats_compute(const double *values, size_t count);
 

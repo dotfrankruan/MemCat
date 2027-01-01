@@ -52,6 +52,7 @@ typedef struct {
     bool neon_available;
     bool asm_backend_built;
     char timer_name[48];
+    uint64_t timer_resolution_ns; /* reported clock resolution, 0 if unknown */
 } memcat_env;
 
 /* Collect OS, CPU, cache, compiler and build information. */
@@ -60,6 +61,9 @@ void memcat_env_collect(memcat_env *env);
 /* High-resolution monotonic clock in nanoseconds (CLOCK_MONOTONIC_RAW). */
 uint64_t memcat_now_ns(void);
 const char *memcat_timer_name(void);
+/* Resolution of the memcat_now_ns() clock in nanoseconds (at least 1), or 0
+ * if the platform does not report it. */
+uint64_t memcat_timer_resolution_ns(void);
 
 /* Platform capability queries. */
 bool memcat_platform_supports_affinity(void);
@@ -79,6 +83,29 @@ int memcat_worker_apply_qos(memcat_qos_t qos, char *err, size_t errlen);
  * macOS deliberately does not pretend to offer strict affinity.
  */
 int memcat_worker_apply_affinity(int cpu, int *actual_cpu, char *err, size_t errlen);
+
+/*
+ * Output-file helpers used to write reports atomically.
+ *
+ * memcat_path_can_replace: true if `path` does not exist or is a regular file
+ * (not a symlink, device, FIFO or directory), i.e. it is safe to write a
+ * temporary file next to it and rename it over `path`.
+ *
+ * memcat_replace_file: atomically rename `tmp_path` over `path`, keeping the
+ * permission bits of an existing `path` where the platform supports it.
+ * Returns 0 or an errno value.
+ *
+ * memcat_paths_same_file: true if the two paths name the same file, either
+ * because both exist and share an identity (device + inode, or the same
+ * canonical path) or because neither exists and they resolve to the same
+ * canonical location.
+ *
+ * memcat_process_id: the current process ID (used for unique temp names).
+ */
+bool memcat_path_can_replace(const char *path);
+int memcat_replace_file(const char *tmp_path, const char *path);
+bool memcat_paths_same_file(const char *a, const char *b);
+unsigned long memcat_process_id(void);
 
 /* One-line human-readable cache description (OS-reported values). */
 void memcat_describe_cache(const memcat_cache_info *cache, char *buf, size_t buflen);

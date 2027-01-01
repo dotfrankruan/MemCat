@@ -180,7 +180,7 @@ uint64_t memcat_write_rvv(void *buf, size_t size, uint64_t seed)
             off += 8;
         }
         for (size_t i = 0; i < n; i++) {
-            uint64_t word = (off < 8) ? seed : ~seed;
+            uint64_t word = ((off / 8) & 1u) ? ~seed : seed;
             p[i] = (uint8_t)(word >> (8u * ((off + i) & 7u)));
         }
         memcat_keep(buf, size);

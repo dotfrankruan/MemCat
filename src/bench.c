@@ -92,31 +92,34 @@ static bool main_wait_counter(start_gate *gate, memcat_atomic_u32 *counter, unsi
     }
 }
 
-/* Execute `passes` kernel passes and fold the return values into *sink. */
+/* Execute `passes` kernel passes.  *sink receives the return value of the last
+ * pass: every pass over the same data returns the same value, so the sink is a
+ * per-pass checksum that can be compared across backends regardless of how
+ * many passes each one ran. */
 static void execute_passes(const memcat_bench_config *cfg, const memcat_kernel_ops *ops,
                            uint8_t *a, uint8_t *b, uint64_t passes, uint64_t write_seed,
                            uint64_t *sink)
 {
     const size_t size = (size_t)cfg->size_bytes;
-    uint64_t acc = *sink;
+    uint64_t last = *sink;
     switch (cfg->mode) {
     case MEMCAT_BENCH_READ:
         for (uint64_t k = 0; k < passes; k++) {
-            acc ^= ops->read(a, size);
+            last = ops->read(a, size);
         }
         break;
     case MEMCAT_BENCH_WRITE:
         for (uint64_t k = 0; k < passes; k++) {
-            acc ^= ops->write(a, size, write_seed);
+            last = ops->write(a, size, write_seed);
         }
         break;
     case MEMCAT_BENCH_COPY:
         for (uint64_t k = 0; k < passes; k++) {
-            acc ^= ops->copy(b, a, size);
+            last = ops->copy(b, a, size);
         }
         break;
     }
-    *sink = acc;
+    *sink = last;
 }
 
 static void worker_fail(worker_ctx *w, const char *message)
@@ -394,6 +397,15 @@ bool memcat_bench_validate(const memcat_bench_config *cfg, char *err, size_t err
         }
     }
 
+    /* Per-sample bookkeeping: one worker_slot per (repeat, thread). */
+    uint64_t slot_bytes = 0;
+    if (!mul_u64_checked(cfg->repeats, cfg->threads, &slot_bytes) ||
+        !mul_u64_checked(slot_bytes, sizeof(worker_slot), &slot_bytes) ||
+        slot_bytes > (uint64_t)SIZE_MAX) {
+        memcat_set_error(err, errlen, "repeats x threads is too large for this platform");
+        return false;
+    }
+
     memcat_kernel_ops ops;
     if (!memcat_kernels_select(cfg->kernel, &ops, err, errlen)) {
         return false;
@@ -648,7 +660,6 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
             for (unsigned j = 0; j < threads_started; j++) {
                 memcat_thread_join(&workers[j].thread);
             }
-            threads_started = 0;
             goto fail_early;
         }
         workers[i].thread_started = true;
@@ -675,7 +686,6 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
         for (unsigned j = 0; j < threads_started; j++) {
             memcat_thread_join(&workers[j].thread);
         }
-        threads_started = 0;
         bool reported = false;
         for (unsigned i = 0; i < nthreads && !reported; i++) {
             if (workers[i].failed && workers[i].err[0] != '\0') {
@@ -692,7 +702,6 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
     for (unsigned j = 0; j < threads_started; j++) {
         memcat_thread_join(&workers[j].thread);
     }
-    threads_started = 0;
     for (unsigned i = 0; i < nthreads; i++) {
         if (workers[i].failed) {
             memcat_set_error(err, errlen, "%s",
@@ -725,7 +734,9 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
             if (ws->end_ns > max_end) {
                 max_end = ws->end_ns;
             }
-            result->checksum ^= ws->sink;
+            if (s + 1 == repeats) {
+                result->checksum = memcat_checksum_mix(result->checksum, ws->sink);
+            }
         }
         sm->total_bytes = total;
         sm->start_ns = min_start;
@@ -795,16 +806,18 @@ bool memcat_bench_run(const memcat_bench_config *cfg, memcat_bench_result *resul
     return true;
 
 fail_early:
+    /* Also reached when the bookkeeping arrays themselves failed to allocate,
+     * so buf_a / buf_b may be NULL here. */
     free(metric);
     free(workers);
     if (shared) {
         memcat_aligned_free(shared_src);
-    } else {
+    } else if (buf_a != NULL) {
         for (unsigned i = 0; i < nthreads; i++) {
             memcat_aligned_free(buf_a[i]);
         }
     }
-    if (is_copy) {
+    if (is_copy && buf_b != NULL) {
         for (unsigned i = 0; i < nthreads; i++) {
             memcat_aligned_free(buf_b[i]);
         }
