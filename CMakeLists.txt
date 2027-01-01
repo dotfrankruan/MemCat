@@ -68,9 +68,10 @@ endif()
 
 message(STATUS "MemCat target architecture: ${MEMCAT_ARCH}")
 
-if(MEMCAT_ENABLE_ASM AND NOT (MEMCAT_ARCH_AARCH64 OR MEMCAT_ARCH_X86_64))
+if(MEMCAT_ENABLE_ASM AND NOT (MEMCAT_ARCH_AARCH64 OR MEMCAT_ARCH_X86_64 OR
+                               MEMCAT_ARCH_RISCV64 OR MEMCAT_ARCH_PPC64LE))
     message(FATAL_ERROR "MEMCAT_ENABLE_ASM=ON has no assembly backends for '${MEMCAT_ARCH}' "
-                        "(supported: aarch64, x86_64)")
+                        "(supported: aarch64, x86_64, riscv64, ppc64le)")
 endif()
 if(MEMCAT_ENABLE_ASM AND MSVC AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "MEMCAT_ENABLE_ASM=ON needs a GNU-compatible assembler (GCC/Clang/MinGW); "
@@ -100,7 +101,7 @@ set(MEMCAT_HAVE_AVX512 0)
 set(MEMCAT_HAVE_RVV 0)
 set(MEMCAT_HAVE_VSX 0)
 # Hand-written assembly twins of the intrinsics backends (MEMCAT_ENABLE_ASM).
-set(MEMCAT_ASM_ISAS SSE2_ASM AVX2_ASM AVX512_ASM)
+set(MEMCAT_ASM_ISAS SSE2_ASM AVX2_ASM AVX512_ASM SVE_ASM SVE2_ASM RVV_ASM VSX_ASM)
 foreach(_isa IN LISTS MEMCAT_ASM_ISAS)
     set(MEMCAT_HAVE_${_isa} 0)
 endforeach()
@@ -284,6 +285,16 @@ if(MEMCAT_ENABLE_ASM AND MEMCAT_ARCH_X86_64)
     set(MEMCAT_HAVE_AVX2_ASM ${MEMCAT_HAVE_AVX2})
     set(MEMCAT_HAVE_AVX512_ASM ${MEMCAT_HAVE_AVX512})
 endif()
+if(MEMCAT_ENABLE_ASM AND MEMCAT_ARCH_AARCH64)
+    set(MEMCAT_HAVE_SVE_ASM ${MEMCAT_HAVE_SVE})
+    set(MEMCAT_HAVE_SVE2_ASM ${MEMCAT_HAVE_SVE2})
+endif()
+if(MEMCAT_ENABLE_ASM AND MEMCAT_ARCH_RISCV64)
+    set(MEMCAT_HAVE_RVV_ASM ${MEMCAT_HAVE_RVV})
+endif()
+if(MEMCAT_ENABLE_ASM AND MEMCAT_ARCH_PPC64LE)
+    set(MEMCAT_HAVE_VSX_ASM ${MEMCAT_HAVE_VSX})
+endif()
 
 # Normalize booleans to 0/1 for C preprocessor definitions.
 foreach(_isa NEON ASM SVE SVE2 SSE2 AVX2 AVX512 RVV VSX ${MEMCAT_ASM_ISAS})
@@ -305,12 +316,12 @@ message(STATUS "MemCat assembly backends compiled:${_asm_status}")
 # them.  CI (or packagers) can list the backends a build must contain, e.g.
 # -DMEMCAT_REQUIRE_BACKENDS="sse2;avx2;avx512", to turn that into an error.
 set(MEMCAT_REQUIRE_BACKENDS "" CACHE STRING
-    "Backends that must be compiled (neon;asm;sve;sve2;sse2;avx2;avx512;rvv;vsx or <isa>-asm); configure fails otherwise")
+    "Backends that must be compiled (neon;asm;sve;sve2;sse2;avx2;avx512;rvv;vsx or <isa>-asm, e.g. avx2-asm); configure fails otherwise")
 set(MEMCAT_MISSING_BACKENDS "")
 foreach(_backend IN LISTS MEMCAT_REQUIRE_BACKENDS)
     string(TOUPPER "${_backend}" _isa)
     string(REPLACE "-" "_" _isa "${_isa}")
-    if(NOT _isa MATCHES "^(NEON|ASM|SVE|SVE2|SSE2|AVX2|AVX512|RVV|VSX|SSE2_ASM|AVX2_ASM|AVX512_ASM)$")
+    if(NOT _isa MATCHES "^(NEON|ASM|SVE|SVE2|SSE2|AVX2|AVX512|RVV|VSX)(_ASM)?$" OR _isa STREQUAL "ASM_ASM")
         message(FATAL_ERROR "MEMCAT_REQUIRE_BACKENDS: unknown backend '${_backend}'")
     endif()
     if(NOT MEMCAT_HAVE_${_isa})
@@ -356,6 +367,15 @@ endif()
 if(MEMCAT_HAVE_SSE2_ASM OR MEMCAT_HAVE_AVX2_ASM OR MEMCAT_HAVE_AVX512_ASM)
     list(APPEND MEMCAT_CORE_SOURCES src/kernels_x86_asm.S)
 endif()
+if(MEMCAT_HAVE_SVE_ASM OR MEMCAT_HAVE_SVE2_ASM)
+    list(APPEND MEMCAT_CORE_SOURCES src/kernels_sve_asm.S)
+endif()
+if(MEMCAT_HAVE_RVV_ASM)
+    list(APPEND MEMCAT_CORE_SOURCES src/kernels_rvv_asm.S)
+endif()
+if(MEMCAT_HAVE_VSX_ASM)
+    list(APPEND MEMCAT_CORE_SOURCES src/kernels_vsx_asm.S)
+endif()
 
 add_library(memcat_core STATIC ${MEMCAT_CORE_SOURCES})
 target_include_directories(memcat_core PUBLIC
@@ -384,6 +404,10 @@ target_compile_definitions(memcat_core PUBLIC
     MEMCAT_HAVE_SSE2_ASM=${MEMCAT_HAVE_SSE2_ASM}
     MEMCAT_HAVE_AVX2_ASM=${MEMCAT_HAVE_AVX2_ASM}
     MEMCAT_HAVE_AVX512_ASM=${MEMCAT_HAVE_AVX512_ASM}
+    MEMCAT_HAVE_SVE_ASM=${MEMCAT_HAVE_SVE_ASM}
+    MEMCAT_HAVE_SVE2_ASM=${MEMCAT_HAVE_SVE2_ASM}
+    MEMCAT_HAVE_RVV_ASM=${MEMCAT_HAVE_RVV_ASM}
+    MEMCAT_HAVE_VSX_ASM=${MEMCAT_HAVE_VSX_ASM}
 )
 
 # Apply optional-ISA flags only to the translation unit that implements them.
@@ -411,6 +435,20 @@ if(MEMCAT_HAVE_RVV)
 endif()
 if(MEMCAT_HAVE_VSX)
     set_source_files_properties(src/kernels_vsx.c PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_VSX_FLAGS}")
+endif()
+# Assembly twins are assembled with their intrinsics backend's ISA flags.  The
+# SVE file holds both sve-asm and sve2-asm, so it needs SVE2 when sve2-asm is
+# built (sve-asm itself contains no SVE2 instructions; inspect_kernels checks).
+if(MEMCAT_HAVE_SVE2_ASM)
+    set_source_files_properties(src/kernels_sve_asm.S PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_SVE2_FLAGS}")
+elseif(MEMCAT_HAVE_SVE_ASM)
+    set_source_files_properties(src/kernels_sve_asm.S PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_SVE_FLAGS}")
+endif()
+if(MEMCAT_HAVE_RVV_ASM)
+    set_source_files_properties(src/kernels_rvv_asm.S PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_RVV_FLAGS}")
+endif()
+if(MEMCAT_HAVE_VSX_ASM)
+    set_source_files_properties(src/kernels_vsx_asm.S PROPERTIES COMPILE_OPTIONS "${MEMCAT_HAVE_VSX_FLAGS}")
 endif()
 
 # Keep the scalar baseline genuinely scalar: disable loop and SLP
@@ -480,6 +518,9 @@ if(NOT MEMCAT_COMPILE_ONLY AND MEMCAT_BUILD_TESTS AND BUILD_TESTING)
     memcat_add_test(test_output tests/test_output.c)
     if(MEMCAT_HAVE_SSE2_ASM OR MEMCAT_HAVE_AVX2_ASM OR MEMCAT_HAVE_AVX512_ASM)
         memcat_add_test(test_asm_abi tests/test_asm_abi.c tests/abi_check_x86.S)
+    elseif(MEMCAT_HAVE_ASM OR MEMCAT_HAVE_SVE_ASM OR MEMCAT_HAVE_SVE2_ASM OR
+           MEMCAT_HAVE_RVV_ASM OR MEMCAT_HAVE_VSX_ASM)
+        memcat_add_test(test_asm_abi tests/test_asm_abi.c tests/abi_check_other.S)
     endif()
 
     if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING)

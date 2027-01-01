@@ -75,6 +75,10 @@ docs/                          Methodology, architecture, compatibility, asm, ch
 | `sse2-asm` | `kernels_x86_asm.S` | x86-64 (`-DMEMCAT_ENABLE_ASM=ON`, needs `sse2`) | not built | same as `sse2` |
 | `avx2-asm` | `kernels_x86_asm.S` | x86-64 (`-DMEMCAT_ENABLE_ASM=ON`, needs `avx2`) | not built | same as `avx2` |
 | `avx512-asm` | `kernels_x86_asm.S` | x86-64 (`-DMEMCAT_ENABLE_ASM=ON`, needs `avx512`) | not built | same as `avx512` |
+| `sve-asm` | `kernels_sve_asm.S` | SVE flags (`-DMEMCAT_ENABLE_ASM=ON`, needs `sve`) | n/a | same as `sve` |
+| `sve2-asm` | `kernels_sve_asm.S` | SVE2 flags (`-DMEMCAT_ENABLE_ASM=ON`, needs `sve2`) | n/a | same as `sve2` |
+| `rvv-asm` | `kernels_rvv_asm.S` | RVV flags (`-DMEMCAT_ENABLE_ASM=ON`, needs `rvv`) | n/a | same as `rvv` |
+| `vsx-asm` | `kernels_vsx_asm.S` | VSX flags (`-DMEMCAT_ENABLE_ASM=ON`, needs `vsx`) | n/a | same as `vsx` |
 | `rvv` | `kernels_rvv.c` | `-march=rv64gcv` (or `rv64gcv1p0`) | n/a | `riscv_hwprobe` V or `AT_HWCAP` V bit |
 | `vsx` | `kernels_vsx.c` | `-mcpu=power8 -mvsx -maltivec` (or power9) | n/a | `AT_HWCAP` `PPC_FEATURE_HAS_VSX` |
 

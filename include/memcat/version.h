@@ -58,6 +58,22 @@
 #define MEMCAT_HAVE_AVX512_ASM 0
 #endif
 
+#ifndef MEMCAT_HAVE_SVE_ASM
+#define MEMCAT_HAVE_SVE_ASM 0
+#endif
+
+#ifndef MEMCAT_HAVE_SVE2_ASM
+#define MEMCAT_HAVE_SVE2_ASM 0
+#endif
+
+#ifndef MEMCAT_HAVE_RVV_ASM
+#define MEMCAT_HAVE_RVV_ASM 0
+#endif
+
+#ifndef MEMCAT_HAVE_VSX_ASM
+#define MEMCAT_HAVE_VSX_ASM 0
+#endif
+
 /* Compile-time target architecture predicates (0/1). */
 #ifndef MEMCAT_ARCH_IS_AARCH64
 #if defined(__aarch64__) || defined(_M_ARM64)

@@ -234,6 +234,10 @@ static void test_enum_parsing(void)
     CHECK(memcat_kernel_parse("sse2-asm", &kernel) && kernel == MEMCAT_KERNEL_SSE2_ASM);
     CHECK(memcat_kernel_parse("AVX2-ASM", &kernel) && kernel == MEMCAT_KERNEL_AVX2_ASM);
     CHECK(memcat_kernel_parse("avx512-asm", &kernel) && kernel == MEMCAT_KERNEL_AVX512_ASM);
+    CHECK(memcat_kernel_parse("sve-asm", &kernel) && kernel == MEMCAT_KERNEL_SVE_ASM);
+    CHECK(memcat_kernel_parse("sve2-asm", &kernel) && kernel == MEMCAT_KERNEL_SVE2_ASM);
+    CHECK(memcat_kernel_parse("rvv-asm", &kernel) && kernel == MEMCAT_KERNEL_RVV_ASM);
+    CHECK(memcat_kernel_parse("vsx-asm", &kernel) && kernel == MEMCAT_KERNEL_VSX_ASM);
     CHECK(strcmp(memcat_kernel_name(MEMCAT_KERNEL_AVX512_ASM), "avx512-asm") == 0);
     /* Every kernel id has a name that parses back to itself. */
     for (int k = MEMCAT_KERNEL_AUTO; k < MEMCAT_KERNEL_COUNT; k++) {

@@ -78,7 +78,8 @@ if shutil.which("objdump"):
 
 FUNC_RE = re.compile(
     r"^([0-9a-fA-F]+) <_?(memcat_(?:read|write|copy)_"
-    r"(?:scalar|neon|asm|sve2|sve|sse2_asm|avx2_asm|avx512_asm|sse2|avx2|avx512|rvv|vsx))>:\s*$")
+    r"(?:scalar|neon|asm|sve2_asm|sve_asm|sve2|sve|sse2_asm|avx2_asm|avx512_asm|sse2|avx2|avx512|"
+    r"rvv_asm|vsx_asm|rvv|vsx))>:\s*$")
 LABEL_RE = re.compile(r"^[0-9a-fA-F]+ <.*>:\s*$")
 
 def extract_functions(text):
@@ -180,7 +181,7 @@ def check_common_calls(backend, fn, lines):
     return c
 
 BACKENDS = ["neon", "asm", "sve", "sve2", "scalar", "sse2", "avx2", "avx512", "rvv", "vsx",
-            "sse2_asm", "avx2_asm", "avx512_asm"]
+            "sse2_asm", "avx2_asm", "avx512_asm", "sve_asm", "sve2_asm", "rvv_asm", "vsx_asm"]
 FUNCTIONS = ["read", "write", "copy"]
 seen_any = False
 
@@ -196,6 +197,10 @@ for backend in BACKENDS:
             continue
         lines = funcs[name]
         calls = check_common_calls(backend, fn, lines)
+        # Hand-written twins (<isa>_asm) must pass the same instruction checks
+        # as the intrinsics backend for their ISA.  ("asm" alone is the
+        # AArch64 NEON assembly backend and keeps its own name.)
+        isa = backend[:-4] if backend.endswith("_asm") else backend
 
         if arch == "aarch64":
             if backend in ("neon", "asm"):
@@ -220,7 +225,7 @@ for backend in BACKENDS:
                     ok = ok and qload >= 8 and qstore >= 8
                 detail = "vector loads=%d stores=%d xor=%d sha3-ternary=%d" % (
                     qload, qstore, vxor, sha3)
-            elif backend in ("sve", "sve2"):
+            elif isa in ("sve", "sve2"):
                 loads = sve_mem_regs(lines, "ld")
                 stores = sve_mem_regs(lines, "st")
                 vxor = count_matches(lines, r"\beor\b[^\n]*\bz\d+")
@@ -234,11 +239,11 @@ for backend in BACKENDS:
                     ok = stores >= 8
                 else:
                     ok = loads >= 8 and stores >= 8
-                if backend == "sve2" and fn == "read" and (bcax + eor3) < 1:
+                if isa == "sve2" and fn == "read" and (bcax + eor3) < 1:
                     ok = False
                 # SVE (without SVE2) is gated on FEAT_SVE only; code compiled
                 # for SVE1 must not contain SVE2/SHA3 ternary instructions.
-                if backend == "sve" and (bcax + eor3) != 0:
+                if isa == "sve" and (bcax + eor3) != 0:
                     ok = False
                 detail = "SVE loads=%d stores=%d xor=%d bcax/eor3=%d" % (
                     loads, stores, vxor_lines, bcax + eor3)
@@ -263,9 +268,6 @@ for backend in BACKENDS:
                 detail = "scalar loads=%d stores=%d xor=%d vector-insns=%d" % (xload, xstore, sxor, vec)
 
         elif arch == "x86_64":
-            # Hand-written twins must pass the same instruction checks as the
-            # intrinsics backend for their ISA.
-            isa = backend[:-4] if backend.endswith("_asm") else backend
             vec_any = count_lines(lines, r"%[xyz]mm\d|\bk[0-7]\b")
             xmm = count_lines(lines, r"%xmm\d")
             ymm = count_lines(lines, r"%ymm\d")
@@ -307,7 +309,7 @@ for backend in BACKENDS:
                 detail = "zmm-reg-lines=%d vector-mem=%d xor=%d" % (zmm, mem, xor)
 
         elif arch == "riscv64":
-            if backend == "scalar":
+            if isa == "scalar":
                 vec = count_lines(lines, r"\bvsetvli\b|\bv(set|le|se|xor|mv|red|mset|msne|merge|id|and|slide|rgather)|\bv[0-9]+\b")
                 ok = vec == 0 and calls == 0
                 detail = "vector-insns=%d" % vec
@@ -326,7 +328,7 @@ for backend in BACKENDS:
                 detail = "vsetvli=%d vle=%d vse=%d vxor=%d" % (vset, loads, stores, xor)
 
         else:  # ppc64le
-            if backend == "scalar":
+            if isa == "scalar":
                 vec = count_lines(lines, r"\bvs\d+\b|\bv\d+\b|\bxxlxor\b|\blxvd2x\b|\bstxvd2x\b|\blxv\b|\bstxv\b|\bxxmr\b")
                 ok = vec == 0 and calls == 0
                 detail = "vsx/vector-insns=%d" % vec

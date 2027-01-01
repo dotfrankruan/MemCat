@@ -53,6 +53,22 @@ static const char *const RVV_DESCRIPTION =
 static const char *const VSX_DESCRIPTION =
     "POWER VSX intrinsics, 8x unrolled (128 B/iteration)";
 #endif
+#if MEMCAT_HAVE_SVE_ASM
+static const char *const SVE_ASM_DESCRIPTION =
+    "hand-written AArch64 SVE assembly, runtime vector length, 8 accumulators";
+#endif
+#if MEMCAT_HAVE_SVE2_ASM
+static const char *const SVE2_ASM_DESCRIPTION =
+    "hand-written AArch64 SVE2 assembly, runtime vector length, 8 accumulators, EOR3 fold";
+#endif
+#if MEMCAT_HAVE_RVV_ASM
+static const char *const RVV_ASM_DESCRIPTION =
+    "hand-written RISC-V RVV 1.0 assembly, runtime vector length, 8 accumulators";
+#endif
+#if MEMCAT_HAVE_VSX_ASM
+static const char *const VSX_ASM_DESCRIPTION =
+    "hand-written POWER8 VSX assembly, 8 accumulators (128 B/iteration)";
+#endif
 #if MEMCAT_HAVE_SSE2_ASM
 static const char *const SSE2_ASM_DESCRIPTION =
     "hand-written x86-64 SSE2 assembly, 8 xmm accumulators (128 B/iteration)";
@@ -102,12 +118,26 @@ static const backend_desc BACKENDS[] = {
     { MEMCAT_KERNEL_SVE, "sve", "aarch64", "SVE", "AArch64 SVE intrinsics", false,
       MEMCAT_KERNEL_EMPTY_FNS },
 #endif
+#if MEMCAT_HAVE_SVE_ASM
+    { MEMCAT_KERNEL_SVE_ASM, "sve-asm", "aarch64", "SVE (assembly)", SVE_ASM_DESCRIPTION, true,
+      memcat_read_sve_asm, memcat_write_sve_asm, memcat_copy_sve_asm },
+#else
+    { MEMCAT_KERNEL_SVE_ASM, "sve-asm", "aarch64", "SVE (assembly)",
+      "hand-written AArch64 SVE assembly", false, MEMCAT_KERNEL_EMPTY_FNS },
+#endif
 #if MEMCAT_HAVE_SVE2
     { MEMCAT_KERNEL_SVE2, "sve2", "aarch64", "SVE2", SVE2_DESCRIPTION, true,
       memcat_read_sve2, memcat_write_sve2, memcat_copy_sve2 },
 #else
     { MEMCAT_KERNEL_SVE2, "sve2", "aarch64", "SVE2", "AArch64 SVE2 intrinsics", false,
       MEMCAT_KERNEL_EMPTY_FNS },
+#endif
+#if MEMCAT_HAVE_SVE2_ASM
+    { MEMCAT_KERNEL_SVE2_ASM, "sve2-asm", "aarch64", "SVE2 (assembly)", SVE2_ASM_DESCRIPTION, true,
+      memcat_read_sve2_asm, memcat_write_sve2_asm, memcat_copy_sve2_asm },
+#else
+    { MEMCAT_KERNEL_SVE2_ASM, "sve2-asm", "aarch64", "SVE2 (assembly)",
+      "hand-written AArch64 SVE2 assembly", false, MEMCAT_KERNEL_EMPTY_FNS },
 #endif
 #if MEMCAT_HAVE_SSE2
     { MEMCAT_KERNEL_SSE2, "sse2", "x86_64", "SSE2", SSE2_DESCRIPTION, true,
@@ -159,12 +189,26 @@ static const backend_desc BACKENDS[] = {
     { MEMCAT_KERNEL_RVV, "rvv", "riscv64", "RVV 1.0", "RISC-V Vector 1.0 intrinsics", false,
       MEMCAT_KERNEL_EMPTY_FNS },
 #endif
+#if MEMCAT_HAVE_RVV_ASM
+    { MEMCAT_KERNEL_RVV_ASM, "rvv-asm", "riscv64", "RVV 1.0 (assembly)", RVV_ASM_DESCRIPTION, true,
+      memcat_read_rvv_asm, memcat_write_rvv_asm, memcat_copy_rvv_asm },
+#else
+    { MEMCAT_KERNEL_RVV_ASM, "rvv-asm", "riscv64", "RVV 1.0 (assembly)",
+      "hand-written RISC-V RVV 1.0 assembly", false, MEMCAT_KERNEL_EMPTY_FNS },
+#endif
 #if MEMCAT_HAVE_VSX
     { MEMCAT_KERNEL_VSX, "vsx", "ppc64le", "VSX", VSX_DESCRIPTION, true,
       memcat_read_vsx, memcat_write_vsx, memcat_copy_vsx },
 #else
     { MEMCAT_KERNEL_VSX, "vsx", "ppc64le", "VSX", "POWER VSX intrinsics", false,
       MEMCAT_KERNEL_EMPTY_FNS },
+#endif
+#if MEMCAT_HAVE_VSX_ASM
+    { MEMCAT_KERNEL_VSX_ASM, "vsx-asm", "ppc64le", "VSX (assembly)", VSX_ASM_DESCRIPTION, true,
+      memcat_read_vsx_asm, memcat_write_vsx_asm, memcat_copy_vsx_asm },
+#else
+    { MEMCAT_KERNEL_VSX_ASM, "vsx-asm", "ppc64le", "VSX (assembly)",
+      "hand-written POWER VSX assembly", false, MEMCAT_KERNEL_EMPTY_FNS },
 #endif
 };
 
@@ -197,6 +241,10 @@ static bool runtime_supported(memcat_kernel_t id, const memcat_cpu_features *f)
     case MEMCAT_KERNEL_SSE2_ASM: return f->sse2;
     case MEMCAT_KERNEL_AVX2_ASM: return f->avx2;
     case MEMCAT_KERNEL_AVX512_ASM: return f->avx512f;
+    case MEMCAT_KERNEL_SVE_ASM: return f->sve;
+    case MEMCAT_KERNEL_SVE2_ASM: return f->sve2 && f->sve;
+    case MEMCAT_KERNEL_RVV_ASM: return f->rvv;
+    case MEMCAT_KERNEL_VSX_ASM: return f->vsx;
     case MEMCAT_KERNEL_AUTO:
     case MEMCAT_KERNEL_COUNT:
         return false;
@@ -207,7 +255,9 @@ static bool runtime_supported(memcat_kernel_t id, const memcat_cpu_features *f)
 static bool is_asm_backend(memcat_kernel_t id)
 {
     return id == MEMCAT_KERNEL_ASM || id == MEMCAT_KERNEL_SSE2_ASM ||
-           id == MEMCAT_KERNEL_AVX2_ASM || id == MEMCAT_KERNEL_AVX512_ASM;
+           id == MEMCAT_KERNEL_AVX2_ASM || id == MEMCAT_KERNEL_AVX512_ASM ||
+           id == MEMCAT_KERNEL_SVE_ASM || id == MEMCAT_KERNEL_SVE2_ASM ||
+           id == MEMCAT_KERNEL_RVV_ASM || id == MEMCAT_KERNEL_VSX_ASM;
 }
 
 static void build_reason(const backend_desc *b, const memcat_cpu_features *f, char *buf,
@@ -244,6 +294,8 @@ static void build_reason(const backend_desc *b, const memcat_cpu_features *f, ch
         break;
     case MEMCAT_KERNEL_SVE:
     case MEMCAT_KERNEL_SVE2:
+    case MEMCAT_KERNEL_SVE_ASM:
+    case MEMCAT_KERNEL_SVE2_ASM:
         detail = f->arm_detail[0] != '\0' ? f->arm_detail : "SVE not reported by OS";
         break;
     case MEMCAT_KERNEL_SSE2:
@@ -255,9 +307,11 @@ static void build_reason(const backend_desc *b, const memcat_cpu_features *f, ch
         detail = f->x86_detail[0] != '\0' ? f->x86_detail : "x86 CPUID/XGETBV not available";
         break;
     case MEMCAT_KERNEL_RVV:
+    case MEMCAT_KERNEL_RVV_ASM:
         detail = f->riscv_detail[0] != '\0' ? f->riscv_detail : "RVV not reported by OS";
         break;
     case MEMCAT_KERNEL_VSX:
+    case MEMCAT_KERNEL_VSX_ASM:
         detail = f->power_detail[0] != '\0' ? f->power_detail : "VSX not reported by OS";
         break;
     default:
@@ -326,17 +380,17 @@ void memcat_kernel_status_get(size_t index, memcat_kernel_status *out)
     out->available = out->compiled && out->runtime_supported;
     if (out->available) {
 #if MEMCAT_HAVE_SVE
-        if (b->id == MEMCAT_KERNEL_SVE) {
+        if (b->id == MEMCAT_KERNEL_SVE || b->id == MEMCAT_KERNEL_SVE_ASM) {
             out->vector_length_bytes = memcat_sve_vlen_bytes();
         }
 #endif
 #if MEMCAT_HAVE_SVE2
-        if (b->id == MEMCAT_KERNEL_SVE2) {
+        if (b->id == MEMCAT_KERNEL_SVE2 || b->id == MEMCAT_KERNEL_SVE2_ASM) {
             out->vector_length_bytes = memcat_sve2_vlen_bytes();
         }
 #endif
 #if MEMCAT_HAVE_RVV
-        if (b->id == MEMCAT_KERNEL_RVV) {
+        if (b->id == MEMCAT_KERNEL_RVV || b->id == MEMCAT_KERNEL_RVV_ASM) {
             out->vector_length_bytes = memcat_rvv_vlen_bytes();
         }
 #endif

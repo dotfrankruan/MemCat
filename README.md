@@ -19,10 +19,10 @@ Current release: **1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 | Architecture | Operating systems | SIMD backends |
 | --- | --- | --- |
-| AArch64 (`arm64`/`aarch64`) | macOS (Apple Silicon), Linux, FreeBSD, Windows | `neon`, `asm` (optional hand-written AArch64 assembly), `sve`, `sve2` |
+| AArch64 (`arm64`/`aarch64`) | macOS (Apple Silicon), Linux, FreeBSD, Windows | `neon`, `asm` (optional hand-written AArch64 assembly), `sve`, `sve2`; optional assembly twins `sve-asm`, `sve2-asm` |
 | x86-64 | Linux, macOS, FreeBSD, Windows | `sse2`, `avx2`, `avx512` (AVX-512F); optional hand-written assembly twins `sse2-asm`, `avx2-asm`, `avx512-asm` |
-| RISC-V 64 | Linux, FreeBSD (where toolchain permits) | `rvv` (RVV 1.0, runtime vector length) |
-| POWER (ppc64le) | Linux, FreeBSD | `vsx` |
+| RISC-V 64 | Linux, FreeBSD (where toolchain permits) | `rvv` (RVV 1.0, runtime vector length); optional assembly twin `rvv-asm` |
+| POWER (ppc64le) | Linux, FreeBSD | `vsx`; optional assembly twin `vsx-asm` |
 | any | all | `scalar` (portable C17 64-bit baseline) |
 
 * **Compilers:** GCC and Clang (Apple Clang on macOS); MinGW-w64 GCC on
@@ -101,7 +101,7 @@ Options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `MEMCAT_ENABLE_ASM` | `OFF` | Build the optional hand-written assembly backends for the target: AArch64 `asm` (NEON), or x86-64 `sse2-asm`, `avx2-asm`, `avx512-asm` (each only when its intrinsics backend is compiled). Requires GCC/Clang/MinGW (not MSVC). Other architectures fail configuration. |
+| `MEMCAT_ENABLE_ASM` | `OFF` | Build the optional hand-written assembly backends for the target: AArch64 `asm` (NEON), `sve-asm`, `sve2-asm`; x86-64 `sse2-asm`, `avx2-asm`, `avx512-asm`; RISC-V `rvv-asm`; POWER `vsx-asm`. Each `<isa>-asm` is built only when its intrinsics backend is compiled. Requires GCC/Clang/MinGW (not MSVC). |
 | `MEMCAT_ENABLE_AVX512` | `ON` | Probe and build the x86-64 AVX-512F backend when the toolchain supports it. |
 | `MEMCAT_ENABLE_SVE` | `ON` | Probe and build AArch64 SVE and SVE2 backends when the toolchain supports them. |
 | `MEMCAT_ENABLE_RVV` | `ON` | Probe and build the RISC-V RVV 1.0 backend when the toolchain supports it. |
@@ -219,7 +219,8 @@ Frequently used options:
 * `--min-sample-bytes <size>` (bandwidth sweep, default 8M; 0 = one pass) and
   `--min-sample-accesses <n>` (latency sweep, default 262144): minimum sample
   work floors.
-* `--kernel auto|scalar|neon|asm|sve|sve2|sse2|avx2|avx512|rvv|vsx|sse2-asm|avx2-asm|avx512-asm`:
+* `--kernel auto|scalar|neon|asm|sve|sve2|sse2|avx2|avx512|rvv|vsx|<isa>-asm`
+  (`sse2-asm`, `avx2-asm`, `avx512-asm`, `sve-asm`, `sve2-asm`, `rvv-asm`, `vsx-asm`):
   backend selection. Aliases `assembly`, `avx-512`, `avx512f`, `avx512f-asm`,
   `rvv1.0`, `riscv-v`, `power-vsx` are accepted. Default `auto` uses the
   architecture policy below and never picks an assembly backend. `asm` and the
@@ -561,6 +562,9 @@ src/
   kernels_sve.c, kernels_sve2.c AArch64 SVE / SVE2 (runtime VL)
   kernels_sse2.c, kernels_avx2.c, kernels_avx512.c  x86-64 SIMD
   kernels_x86_asm.S            x86-64 SSE2/AVX2/AVX-512F hand-written assembly twins
+  kernels_sve_asm.S            AArch64 SVE/SVE2 hand-written assembly twins
+  kernels_rvv_asm.S            RISC-V RVV 1.0 hand-written assembly twin
+  kernels_vsx_asm.S            POWER8 VSX hand-written assembly twin
   kernels_rvv.c                RISC-V RVV 1.0 (runtime VLEN)
   kernels_vsx.c                POWER VSX (ppc64le)
   cpu_features.c               CPUID/XGETBV, auxv, sysctl, hwprobe detection
